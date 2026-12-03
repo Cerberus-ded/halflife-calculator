@@ -38,7 +38,7 @@ const waitFile = async (f) => { for (let i = 0; i < 50 && !fs.existsSync(f); i++
   let { app, win } = await launch();
   const errors = [];
   win.on('pageerror', (e) => errors.push(String(e)));
-  check((await win.title()).includes('Калькулятор полураспада'), 'заголовок окна: ' + await win.title());
+  check((await win.title()).includes('Калькулятор радиоактивного распада'), 'заголовок окна: ' + await win.title());
   check(await win.evaluate(() => document.body.classList.contains('electron')), 'body.electron');
   check(await win.locator('#menubar').isHidden(), 'HTML-меню скрыто, вместо него нативное');
   const tops = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.map((i) => i.label.replace('&', '')));

@@ -81,6 +81,32 @@ const DOC = JSON.stringify({ format: 'halflife-calc', version: 3, roots: ['Ac-22
     await p.evaluate((t) => App.loadText(t, 'old.hlc'), JSON.stringify(old));
     check(await p.inputValue('#actUnit') === 'Bq' && rel(num(await p.inputValue('#inputTable input[data-name="Ac-225"]')), Aexp) < 1e-9, 'без масс файл читается в Бк (как в версии 1.1)');
 
+    // своя молярная масса (версия 1.4): столбец «M, г/моль» только при вводе массой
+    await p.evaluate((t) => App.loadText(t, 'm.hlc'), JSON.stringify(doc));
+    const mInp = '#inputTable input[data-molar="Ac-225"]';
+    check(await p.isVisible(mInp) && await p.isVisible('#molarHint'), 'при вводе массой виден столбец «M, г/моль» и подсказка');
+    check(rel(num(await p.getAttribute(mInp, 'placeholder')), M) < 1e-6 && await p.inputValue(mInp) === '', 'пустое поле, серым — справочная M ' + await p.getAttribute(mInp, 'placeholder'));
+    await p.fill(mInp, '230');
+    check(await p.evaluate(() => HLAmount.molarMass('Ac-225').M) === 230, 'расчёт берёт M = 230 г/моль');
+    const docM = JSON.parse(await p.evaluate(() => App.serialize()));
+    check(docM.molarMasses && docM.molarMasses['Ac-225'] === 230 && rel(docM.activities['Ac-225'], Aexp * M / 230) < 1e-9, 'в файле molarMasses, активность в Бк по своей M');
+    await p.click('#calcBtn'); await p.waitForTimeout(250);
+    check(rel(num((await row('Ac-225'))[2]), 0.5) < 1e-3, 'через период полураспада по-прежнему 0,5 мг');
+    await p.evaluate(() => { App.run('mass'); }); await p.waitForTimeout(200);
+    await p.fill('#massName', 'Ac-225'); await p.waitForTimeout(100);
+    check(/M = 230 г\/моль \(ваше значение/.test(await p.textContent('#massOut')), 'инструмент «Масса ↔ активность» показывает своё значение');
+    await p.click('#dlg button[value="cancel"]'); await p.waitForTimeout(100);
+    await p.click('#editBtn');
+    await p.fill(mInp, '-1');
+    await p.click('#calcBtn'); await p.waitForTimeout(150);
+    check(!(await p.evaluate(() => App.snapshot().locked)) && await p.getAttribute(mInp, 'aria-invalid') === 'true', 'отрицательная M — поле подсвечено, расчёт не выполнен');
+    await p.evaluate((t) => App.loadText(t, 'm2.hlc'), JSON.stringify(docM));
+    check(await p.inputValue(mInp) === '230', 'файл открывается со своей M');
+    await p.selectOption('#actUnit', 'Bq');
+    check(!(await p.isVisible(mInp)) && !(await p.isVisible('#molarHint')), 'при вводе активностью столбца M нет');
+    await p.evaluate((t) => App.loadText(t, 'm.hlc'), JSON.stringify(doc));
+    check(await p.inputValue(mInp) === '' && await p.evaluate(() => HLAmount.molarMass('Ac-225').M) === M, 'файл без molarMasses — справочная M');
+
     // инструменты в режиме массы работают в Бк, «Подставить» пишет массу
     await p.evaluate((t) => App.loadText(t, 'm.hlc'), JSON.stringify(doc));
     await p.evaluate(() => { App.run('backCalc'); }); await p.waitForTimeout(150);

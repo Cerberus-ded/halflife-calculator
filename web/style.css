@@ -273,6 +273,10 @@ body.electron { --top-h: 0px; }
 
 .step-head { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 16px; }
 .step-titles { min-width: 0; flex: 1; }
+#inputTable .molar { display: none; }
+#inputTable.mass-mode .molar { display: table-cell; }
+#inputTable td.molar input { min-width: 84px; max-width: 120px; }
+.step-label { margin: 0 0 2px; font-size: 13px; font-weight: 600; letter-spacing: .02em; color: var(--accent); }
 .step-head h2 { font-size: 20px; line-height: 1.3; font-weight: 700; padding-top: 2px; }
 .step-hint { margin: 4px 0 0; font-size: 15px; line-height: 1.5; color: var(--ink-2); }
 .step-hint b { color: var(--ink); font-weight: 600; white-space: nowrap; }
@@ -740,6 +744,9 @@ details.more[open] > summary { border-bottom-left-radius: 0; border-bottom-right
   .grid th:first-child, .grid td:first-child { padding-left: var(--pad); }
   .grid th:last-child, .grid td:last-child { padding-right: var(--pad); }
   .grid td.num input { min-width: 96px; max-width: 128px; font-size: 16px; }
+  #inputTable.mass-mode td.num input { min-width: 64px; max-width: 92px; padding: 0 6px; }
+  #inputTable.mass-mode th:not(:first-child):not(:last-child), #inputTable.mass-mode td:not(:first-child):not(:last-child) { padding-left: 5px; padding-right: 5px; }
+  #inputTable.mass-mode td.t12 .src { display: none; } /* место для столбца M: источник T½ — в подсказке ячейки */
   .grid td.t12 .src { margin-left: 4px; }
 
   .hold { gap: 8px; }

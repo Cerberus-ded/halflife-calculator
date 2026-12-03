@@ -10,11 +10,21 @@
   const masses = () => global.NUCMASS || (typeof require === 'function' ? require('./masses.js') : {});
 
   /** Молярная масса, г/моль (численно равна атомной массе в а. е. м.). {M, exact: false} — взято массовое число. */
-  function molarMass(name) {
+  /** Молярная масса по справочнику (AME 2020), без учёта значения пользователя. */
+  function baseMolarMass(name) {
     const m = masses()[name];
     if (m > 0) return { M: m, exact: true };
     const a = /^[A-Z][a-z]?-(\d+)/.exec(String(name));
     return { M: a ? Number(a[1]) : NaN, exact: false };
+  }
+  // Своя молярная масса (г/моль) из шага 2: страница передаёт функцию имя → число или undefined.
+  let userMolar = null;
+  function setMolarOverride(fn) { userMolar = typeof fn === 'function' ? fn : null; }
+  /** Молярная масса, г/моль: значение пользователя, иначе справочная, иначе массовое число. */
+  function molarMass(name) {
+    const u = userMolar ? Number(userMolar(name)) : NaN;
+    if (u > 0 && isFinite(u)) return { M: u, exact: true, user: true };
+    return baseMolarMass(name);
   }
   /** Удельная активность чистого нуклида, Бк/г: λ·N_A/M. */
   function specificActivity(name, lambda) { return lambda > 0 ? lambda * NA / molarMass(name).M : 0; }
@@ -35,7 +45,7 @@
     return MASS_UNITS[MASS_UNITS.length - 1];
   }
 
-  const api = { NA, molarMass, specificActivity, gramsFromAtoms, atomsFromGrams, gramsFromActivity, activityFromGrams, massUnit, MASS_UNITS };
+  const api = { NA, molarMass, baseMolarMass, setMolarOverride, specificActivity, gramsFromAtoms, atomsFromGrams, gramsFromActivity, activityFromGrams, massUnit, MASS_UNITS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.HLAmount = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -19,8 +19,8 @@
   const nativeMenu = !!host && host.nativeMenu !== false; // у Electron своё меню и горячие клавиши
   const android = window.AndroidHost || null; // Android WebView
 
-  const APP_TITLE = 'Калькулятор полураспада';
-  const APP_VERSION = '1.3';
+  const APP_TITLE = 'Калькулятор радиоактивного распада';
+  const APP_VERSION = '1.4';
   const UNTITLED = 'Без имени';
   const FILE_EXT = '.hlc';
   // Что ещё открывается через «Файл → Открыть…» и перетаскиванием: формулы и таблицы (HLImport)
@@ -108,6 +108,7 @@
     roots: [], // родоначальники в порядке добавления
     activities: {}, // имя -> строка из поля ввода
     overrides: {}, // имя -> {T: сек}
+    molar: {}, // имя -> своя молярная масса, г/моль (версия 1.4); нет — справочная
     set: [], // набор нуклидов (HLCore.buildSet)
     name: UNTITLED, handle: null, path: null, dirty: false,
     locked: false, result: null,
@@ -123,6 +124,7 @@
     tab: 'result', fmt: 'text', hover: null,
     chartScale: 'log', // шкала графика по вертикали: 'log' или 'lin' (запоминается в браузере)
   };
+  if (AM && AM.setMolarOverride) AM.setMolarOverride((n) => state.molar[n]);
 
   // ---------- набор нуклидов ----------
   function rebuildSet() {
@@ -219,13 +221,39 @@
       `<span class="chip">${esc(r)} <button type="button" class="chip-x" data-remove="${esc(r)}" title="Убрать цепочку ${esc(r)}" aria-label="Убрать ${esc(r)}"${state.locked ? ' disabled' : ''}>×</button></span>`).join('');
   }
 
+  /** Ячейка «M, г/моль»: пусто — справочная масса (она в подсказке поля). Видна при вводе массой. */
+  function molarCell(name) {
+    if (!AM) return '<td class="num molar"></td>';
+    const base = AM.baseMolarMass(name);
+    const own = state.molar[name];
+    const ph = isFinite(base.M) ? fmtInput(Number(base.M.toPrecision(9))) : '';
+    const tip = `Молярная масса ${name}, г/моль. Пусто — справочная: ${ph}${base.exact ? ' (AME 2020)' : ' (массовое число)'}`;
+    return `<td class="num molar"><input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" data-molar="${esc(name)}"` +
+      ` value="${own > 0 ? esc(fmtInput(own)) : ''}" placeholder="${esc(ph)}" title="${esc(tip)}" aria-label="${esc(`Молярная масса ${name}, г/моль`)}"${state.locked ? ' disabled' : ''}></td>`;
+  }
+  /** Поле «M, г/моль»: число > 0 — своя масса, пусто — справочная. false — число неверное. */
+  function readMolar(inp) {
+    const v = parseNum(inp.value);
+    const ok = v === null || (!isNaN(v) && v > 0 && isFinite(v));
+    inp.classList.toggle('invalid', !ok);
+    if (ok) inp.removeAttribute('aria-invalid'); else inp.setAttribute('aria-invalid', 'true');
+    if (ok && v !== null) state.molar[inp.dataset.molar] = v; else if (ok) delete state.molar[inp.dataset.molar];
+    return ok;
+  }
+  /** Свои молярные массы для файла: только изотопы набора. */
+  function molarForFile() {
+    const out = {};
+    for (const x of state.set) if (state.molar[x.name] > 0) out[x.name] = state.molar[x.name];
+    return out;
+  }
+
   function renderInputTable() {
     const table = $('#inputTable'); if (!table) return;
     const tb = table.tBodies[0] || table.appendChild(document.createElement('tbody'));
     const rows = [];
     for (const g of groupsOf(state.set, state.roots)) {
       const n = g.items.length;
-      rows.push(`<tr class="chain"><td colspan="3">Цепочка ${esc(g.root)} <small>${n} ${plural(n, ['изотоп', 'изотопа', 'изотопов'])}</small></td></tr>`);
+      rows.push(`<tr class="chain"><td colspan="4">Цепочка ${esc(g.root)} <small>${n} ${plural(n, ['изотоп', 'изотопа', 'изотопов'])}</small></td></tr>`);
       for (const x of g.items) {
         const stable = x.lambda === 0;
         const over = !!(state.overrides[x.name] && state.overrides[x.name].T != null);
@@ -240,7 +268,8 @@
           `<td class="t12${over ? ' overridden' : ''}${stable ? ' stable' : ''}"${t12attrs} title="${esc(title)}">${stable ? '—' : esc(C.fmtHalfLife(x.T))}` +
           `${src ? ` <span class="src">${esc(src)}</span>` : ''}</td>` +
           `<td class="num">${stable ? '<span class="stable-note" title="Стабильный изотоп: накапливается, начальная активность не задаётся">стабильный</span>'
-            : `<input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" data-name="${esc(x.name)}" value="${esc(val)}" aria-label="${esc(inLabel(x.name))}"${state.locked ? ' disabled' : ''}>`}</td></tr>`);
+            : `<input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" data-name="${esc(x.name)}" value="${esc(val)}" aria-label="${esc(inLabel(x.name))}"${state.locked ? ' disabled' : ''}>`}</td>` +
+          molarCell(x.name) + '</tr>');
       }
     }
     tb.innerHTML = rows.join('');
@@ -266,7 +295,8 @@
       if (ok) inp.removeAttribute('aria-invalid'); else inp.setAttribute('aria-invalid', 'true');
       if (ok) A0[inp.dataset.name] = v || 0; else bad.push(inp.dataset.name);
     }
-    if (mark && bad.length) { const first = $(`#inputTable input[data-name="${CSS.escape(bad[0])}"]`); if (first) first.focus(); }
+    if (isMass(inUnit())) for (const inp of $$('#inputTable input[data-molar]')) if (!readMolar(inp)) bad.push(inp.dataset.molar);
+    if (mark && bad.length) { const first = $(`#inputTable input[data-name="${CSS.escape(bad[0])}"]`) || $('#inputTable input.invalid'); if (first) first.focus(); }
     return { A0, bad };
   }
   function readHold() {
@@ -303,6 +333,8 @@
   function renderActUnit() {
     const u = inUnit();
     const h = $('#a0Head'); if (h) h.textContent = (isMass(u) ? 'm₀, ' : 'A₀, ') + unitRu(u);
+    const t = $('#inputTable'); if (t) t.classList.toggle('mass-mode', isMass(u));
+    const mh = $('#molarHint'); if (mh) mh.hidden = !isMass(u);
     for (const inp of $$('#inputTable input[data-name]')) inp.setAttribute('aria-label', inLabel(inp.dataset.name));
   }
 
@@ -555,6 +587,8 @@
   /** Подпись единицы результата и графика: «мг» при вводе массой, иначе единица активности. */
   const resUnitRu = (r) => { const mu = resMass(r); return mu ? mu.ru : (ACT_UNITS[r ? r.actUnit : actUnit()] || ACT_UNITS[DEFAULT_ACT]).ru; };
   /** Заголовок результата: «через 7 сут», «через 1; 7; 14 сут», плюс дата использования. */
+  const RESULT_TITLE = 'Изменение активности радионуклидов во времени';
+  const RESULT_HINT = 'В этом разделе представлены результаты расчёта активности исходных и дочерних радионуклидов на выбранном временном интервале.';
   function resultTitle(r) {
     const when = r.times ? r.times.map((t) => fmtInput(t.value)).join('; ') + ' ' + UNITS[r.unit].ru : r.holdText;
     return `Результат через ${when}` + (r.dates ? ` · на ${fmtDate(r.dates.to)}` : '');
@@ -565,10 +599,10 @@
     show($('#resultEmpty'), !r);
     show(wrapOf(table), !!r);
     const title = $('#resultTitle');
-    if (title) title.textContent = r ? resultTitle(r) : 'Результат';
+    if (title) title.textContent = r ? resultTitle(r) : RESULT_TITLE;
     const mu = resMass(r); // начальное количество задано массой: в таблице массы m₀ и m(t)
     const f = r ? r.actF : 1, u = resUnitRu(r), q = mu ? 'm' : 'A';
-    const rh = $('#resultHint'); if (rh) rh.textContent = mu ? 'Сколько осталось каждого изотопа по массе' : 'Сколько активности осталось у каждого изотопа';
+    const rh = $('#resultHint'); if (rh) rh.textContent = !r ? RESULT_HINT : mu ? 'Сколько осталось каждого радионуклида по массе' : 'Сколько активности осталось у каждого радионуклида';
     const rh0 = $('#rhA0'); if (rh0) rh0.textContent = q + '₀';
     const rht = $('#rhAt'); if (rht) rht.textContent = q + '(…)';
     renderChartScale(u);
@@ -1233,6 +1267,8 @@
     const ex = readExtra();
     const extra = {};
     if (massIn) Object.assign(extra, { massUnit: iu, masses });
+    const molar = molarForFile();
+    if (Object.keys(molar).length) extra.molarMasses = molar;
     else if (actUnit() !== DEFAULT_ACT) extra.actUnit = actUnit();
     if (ex.raw) extra.holdExtra = ex.ok ? ex.values : ex.raw;
     if (state.dates) extra.dates = Object.assign({}, state.dates);
@@ -1281,6 +1317,11 @@
       const v = n && o && typeof o === 'object' ? copyOverride(o) : null;
       if (v && (o.T == null || v.T != null) && (o.d == null || v.d)) overrides[n] = v; else warn.push('правка ' + k);
     }
+    const molar = {};
+    for (const [k, v] of Object.entries(d.molarMasses && typeof d.molarMasses === 'object' ? d.molarMasses : {})) {
+      const n = C.normalizeName(k), m = Number(v);
+      if (n && m > 0 && isFinite(m)) molar[n] = m; else warn.push('молярная масса ' + k);
+    }
     const activities = {};
     // начальное количество массой (версия 1.2): masses + massUnit; activities там же — в Бк для прежних версий
     const byMass = !!(AM && MASS_IN[d.massUnit] && d.masses && typeof d.masses === 'object');
@@ -1288,7 +1329,7 @@
       const n = C.normalizeName(k);
       if (n) activities[n] = typeof v === 'number' ? fmtInput(v) : String(v); else warn.push(k);
     }
-    state.roots = ok; state.overrides = overrides; state.activities = activities; state.hidden = {};
+    state.roots = ok; state.overrides = overrides; state.molar = molar; state.activities = activities; state.hidden = {};
     setActUnit(byMass ? d.massUnit : ACT_UNITS[d.actUnit] ? d.actUnit : DEFAULT_ACT);
     rebuildSet();
     const unit = UNITS[d.holdUnit] ? d.holdUnit : DEFAULT_UNIT;
@@ -1339,7 +1380,7 @@
 
   function resetDoc() {
     state.roots = DEFAULT_ROOTS.filter((n) => DB[n]);
-    state.activities = {}; state.overrides = {}; state.hidden = {};
+    state.activities = {}; state.overrides = {}; state.molar = {}; state.hidden = {};
     rebuildSet();
     setHold(DEFAULT_HOLD, DEFAULT_UNIT);
     setActUnit(DEFAULT_ACT); setExtra(''); state.dates = null; renderDates();
@@ -1683,7 +1724,7 @@
     const mainIdx = r.times ? Math.max(0, r.times.findIndex((t) => t.main)) : 0;
     const pm = pl ? pl[mainIdx] : null, unc = r.unc, lim = limitFrac();
     const res = [
-      [b('Калькулятор полураспада — результат расчёта')],
+      [b('Калькулятор радиоактивного распада — результат расчёта')],
       ['Файл', state.name],
       ['Родоначальники', r.roots.join(', ')],
       ['Выдержка', r.holdText],
@@ -2327,7 +2368,7 @@
       applyData({
         format: FILE_FORMAT, roots: order, activities, actUnit: au, hold: h.ok ? h.value : DEFAULT_HOLD, holdUnit: h.ok ? h.unit : DEFAULT_UNIT,
         purity: { target: order.includes(state.target) ? state.target : main, limitPercent: lim != null ? lim * 100 : 0.1, countProgeny: state.countProgeny },
-        overrides,
+        overrides, molarMasses: Object.assign({}, state.molar),
       });
     } catch (e) { errorDlg('Элюат не открыт', e); return; }
     state.gen = null;
@@ -2404,7 +2445,7 @@
         else if (v !== null) { err.textContent = 'Масса — неотрицательное число.'; err.hidden = false; }
       }
       let h = `<p><b>${esc(name)}</b>: T½ = ${esc(C.fmtHalfLife(Math.LN2 / lambda))}${state.overrides[name] && state.overrides[name].T != null ? ' (ваше значение)' : ''}; ` +
-        `M = ${fmt(mm.M, 9)} г/моль${mm.exact ? '' : ' (массовое число)'}.<br>Удельная активность: <b>${fmt(sa)} Бк/г</b> = ${fmt(sa / 3.7e10)} Ки/г.</p>`;
+        `M = ${fmt(mm.M, 9)} г/моль${mm.user ? ' (ваше значение из шага 2)' : mm.exact ? '' : ' (массовое число)'}.<br>Удельная активность: <b>${fmt(sa)} Бк/г</b> = ${fmt(sa / 3.7e10)} Ки/г.</p>`;
       if (A != null) {
         const N = g * AM.NA / mm.M;
         h += `<p>${fmt(A)} Бк = ${fmt(A / 3.7e10)} Ки; масса ${fmt(g)} г; ${fmt(N)} атомов; ${fmt(N / AM.NA)} моль.</p>`;
@@ -2674,6 +2715,8 @@
     const ov = Object.keys(state.overrides).filter((n) => r.set.some((x) => x.name === n));
     const ovT = ov.filter((n) => state.overrides[n].T != null), ovD = ov.filter((n) => state.overrides[n].d);
     if (ovT.length) info.push(['Правки T½ пользователя', ovT.map((n) => `${n}: ${C.fmtHalfLife(state.overrides[n].T)}`).join('; ')]);
+    const mol = Object.keys(state.molar).filter((n) => r.set.some((x) => x.name === n));
+    if (mol.length) info.push(['Молярные массы пользователя', mol.map((n) => `${n}: ${fmtInput(state.molar[n])} г/моль`).join('; ')]);
     if (ovD.length) info.push(['Ветвления из загруженных формул', ovD.map((n) => `${n} → ` + state.overrides[n].d.map(([c, b]) => `${c}${b < 1 ? ` (${fmtInput(Number((b * 100).toPrecision(6)))} %)` : ''}`).join(', ')).join('; ')]);
     if (unc) info.push(['Погрешность', `${uncText(r)} (1σ); Монте-Карло, ${unc.n} повторов, интервал 95 %`]);
     if (pm) info.push(['Целевой изотоп', state.target + (state.countProgeny ? '' : ' (его дочерние продукты примесями не считаются)')]);
@@ -2884,6 +2927,8 @@
 
     const table = $('#inputTable');
     table.addEventListener('input', (e) => {
+      const mi = e.target.closest('input[data-molar]');
+      if (mi) { readMolar(mi); changed(); return; }
       const inp = e.target.closest('input[data-name]'); if (!inp) return;
       state.activities[inp.dataset.name] = inp.value;
       const v = parseNum(inp.value);
@@ -2893,11 +2938,11 @@
       changed();
     });
     table.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && e.target.matches('input[data-name]')) { e.preventDefault(); calc(); return; }
+      if (e.key === 'Enter' && e.target.matches('input[data-name], input[data-molar]')) { e.preventDefault(); calc(); return; }
       const td = e.target.closest('td.t12[data-edit]');
       if (td && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); editHalfLife(td.dataset.edit); }
     });
-    table.addEventListener('focusin', (e) => { if (e.target.matches('input[data-name]')) setTimeout(() => e.target.select(), 0); });
+    table.addEventListener('focusin', (e) => { if (e.target.matches('input[data-name], input[data-molar]')) setTimeout(() => e.target.select(), 0); });
     table.addEventListener('click', (e) => { const td = e.target.closest('td.t12[data-edit]'); if (td && !state.locked) editHalfLife(td.dataset.edit); });
 
     const hold = $('#hold');
