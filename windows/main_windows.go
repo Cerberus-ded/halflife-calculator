@@ -32,7 +32,7 @@ import (
 var selfTestJS string
 
 const (
-	product          = "Калькулятор полураспада"
+	product          = "Калькулятор радиоактивного распада"
 	webview2Download = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 )
 

@@ -37,6 +37,16 @@ ok(rel(AM.activityFromGrams(g, 'Ra-226', lam('Ra-226')), 3.7e10) < 1e-12, 'ма�
 ok(rel(AM.atomsFromGrams(AM.gramsFromAtoms(1e18, 'U-238'), 'U-238'), 1e18) < 1e-12, 'атомы → масса → атомы');
 ok(rel(AM.gramsFromAtoms(AM.NA, 'C-14'), M['C-14']) < 1e-12, 'моль C-14 весит M граммов');
 
+// ---- своя молярная масса (версия 1.4) ----
+const own = { 'Ra-226': 226 };
+AM.setMolarOverride((n) => own[n]);
+ok(AM.molarMass('Ra-226').M === 226 && AM.molarMass('Ra-226').user === true && AM.baseMolarMass('Ra-226').M === M['Ra-226'], 'своя M Ra-226 = 226 г/моль, справочная остаётся доступной');
+ok(rel(AM.gramsFromActivity(3.7e10, 'Ra-226', lam('Ra-226')), g * 226 / M['Ra-226']) < 1e-12, 'масса из активности пересчитана по своей M');
+ok(AM.molarMass('U-238').M === M['U-238'] && !AM.molarMass('U-238').user, 'у остальных — справочная M');
+own['Ra-226'] = 0;
+ok(AM.molarMass('Ra-226').M === M['Ra-226'], 'ноль или пусто — снова справочная');
+AM.setMolarOverride(null);
+
 // ---- единица показа ----
 ok(AM.massUnit(2.3e-3).ru === 'мг' && AM.massUnit(5e-7).ru === 'нг' && AM.massUnit(0).ru === 'г' && AM.massUnit(12).ru === 'г' && AM.massUnit(1e-21).ru === 'аг',
   'единица массы для столбца: мг, нг, г, г, аг');

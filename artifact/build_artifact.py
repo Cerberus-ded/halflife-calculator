@@ -27,7 +27,7 @@ if '<script src="nucdb.js"></script>' not in body:
 body = body.replace('<script src="nucdb.js"></script>', '<script src="artifact-host.js"></script>\n<script src="nucdb.js"></script>', 1)
 # регистрация service worker в артефакте не нужна (и запрещена)
 body = re.sub(r'<script>[^<]*serviceWorker[^<]*</script>\s*', '', body)
-head = ('<title>Калькулятор полураспада</title>\n'
+head = ('<title>Калькулятор радиоактивного распада</title>\n'
         '<meta name="description" content="Калькулятор радиоактивного распада: цепочки распада, уравнения Бейтмана, '
         'активность после выдержки, чистота, подбор выдержки, погрешность, формулы, протокол, экспорт в Excel">\n'
         '<link rel="icon" href="icon.svg" type="image/svg+xml">\n'
