@@ -470,7 +470,7 @@ details.more[open] > summary { border-bottom-left-radius: 0; border-bottom-right
 .hold-more { padding: 6px 14px 14px; }
 .more-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; }
 .more-row label { font-size: 15px; font-weight: 600; }
-#holdExtra { flex: 1 1 160px; min-width: 0; max-width: 280px; }
+#holdExtra { flex: 1 1 190px; min-width: 0; max-width: 280px; } /* уже 190 px подсказка «например: 1; 14; 30» не видна целиком — тогда поле переносится под подпись */
 .more-buttons { margin-top: 14px; }
 .dates-btn { flex: none; }
 

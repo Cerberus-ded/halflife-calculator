@@ -1,7 +1,7 @@
 /* Проверка вёрстки (версия 1.5): ничего не вылезает за экран и за свои рамки, кнопки и поля не наезжают
  * друг на друга, подписи и подсказки в полях не обрезаны. Компьютер, окно exe на ноутбуке, планшет и телефоны,
  * светлая и тёмная тема; главная, примеры, ввод массой, результат, вкладки и все окна инструментов. Playwright.
- * Запуск: node desktop/test/e2e-layout.js [папка для скриншотов]. */
+ * Запуск: node desktop/test/e2e-layout.js [папка для скриншотов]; LAYOUT_SIZES=phone-320,desk — только эти размеры. */
 'use strict';
 const path = require('path');
 const { chromium } = require('playwright');
@@ -9,7 +9,9 @@ const OUT = process.argv[2] || '';
 const PAGE = 'file://' + path.resolve(__dirname, '..', '..', 'web', 'index.html');
 
 // ширина × высота: компьютер, окно exe на ноутбуке 1366×768 при 125 %, узкие окна, планшет, телефоны (APK и сайт)
-const SIZES = [['desk', 1280, 840], ['exe-laptop', 1027, 547], ['window-860', 860, 700], ['tablet', 768, 1024], ['window-640', 640, 720], ['phone', 390, 844], ['phone-360', 360, 740], ['phone-320', 320, 640]];
+const ALL_SIZES = [['desk', 1280, 840], ['exe-laptop', 1027, 547], ['window-860', 860, 700], ['tablet', 768, 1024], ['window-640', 640, 720], ['phone', 390, 844], ['phone-360', 360, 740], ['phone-320', 320, 640]];
+// LAYOUT_SIZES=phone-320,phone — проверить только эти размеры (быстрее при правках)
+const SIZES = ALL_SIZES.filter((x) => !process.env.LAYOUT_SIZES || process.env.LAYOUT_SIZES.split(',').includes(x[0]));
 const THEMES = ['light', 'dark'];
 const DOC = (extra) => JSON.stringify(Object.assign({ format: 'halflife-calc', version: 4, roots: ['Th-229', 'Th-228'],
   activities: { 'Th-229': 1e6, 'Th-228': 2500 }, hold: 7, holdUnit: 'd', holdExtra: [1, 14, 30] }, extra || {}));
