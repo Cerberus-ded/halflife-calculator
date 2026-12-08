@@ -176,8 +176,8 @@
   function fmtNum(x, digits) {
     if (x === 0) return '0';
     if (!isFinite(x)) return '∞';
-    const a = Math.abs(x);
-    if (a >= 1e-3 && a < 1e6) return Number(x.toPrecision(digits || 4)).toLocaleString('ru-RU', { maximumFractionDigits: 6 });
+    const y = Number(x.toPrecision(digits || 4)), a = Math.abs(y); // порог — после округления: 999 999,7 → 1,000E6, как и 1 000 000
+    if (a >= 1e-3 && a < 1e6) return y.toLocaleString('ru-RU', { maximumFractionDigits: 6 });
     return x.toExponential((digits || 4) - 1).replace('.', ',').replace('e+', 'E').replace('e', 'E');
   }
   /** Число для формул (точка, экспонента в стиле e-12). */

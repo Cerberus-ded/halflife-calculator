@@ -275,7 +275,12 @@ body.electron { --top-h: 0px; }
 .step-titles { min-width: 0; flex: 1; }
 #inputTable .molar { display: none; }
 #inputTable.mass-mode .molar { display: table-cell; }
-#inputTable td.molar input { min-width: 84px; max-width: 120px; }
+#inputTable.mass-mode td.num input { min-width: 0; width: 92px; padding: 0 8px; }
+#inputTable.mass-mode td.molar input { width: 84px; }
+#inputTable.mass-mode thead th { white-space: normal; }
+.th-short { display: none; }
+#inputTable.mass-mode th.molar { white-space: nowrap; }
+#inputTable.mass-mode td.t12 .src { display: none; } /* место для столбца M: источник T½ — во всплывающей подсказке ячейки */
 .step-label { margin: 0 0 2px; font-size: 13px; font-weight: 600; letter-spacing: .02em; color: var(--accent); }
 .step-head h2 { font-size: 20px; line-height: 1.3; font-weight: 700; padding-top: 2px; }
 .step-hint { margin: 4px 0 0; font-size: 15px; line-height: 1.5; color: var(--ink-2); }
@@ -294,8 +299,8 @@ body.electron { --top-h: 0px; }
 
 /* ---------- Шаг 1: изотоп ---------- */
 .root-add { display: flex; gap: 8px; }
-#rootInput { flex: 1; min-width: 0; height: 46px; font-size: 17px; padding: 0 14px; }
-#addRootBtn { height: 46px; padding: 0 18px; }
+#rootInput { flex: 1; min-width: 0; height: 46px; font-size: 16px; padding: 0 12px; }
+#addRootBtn { height: 46px; padding: 0 14px; }
 #addRootBtn svg { width: 15px; height: 15px; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
@@ -386,6 +391,8 @@ table.grid {
   box-shadow: inset 4px 0 0 var(--accent);
 }
 .grid tr.chain small { font-weight: 400; color: var(--ink-3); margin-left: 6px; font-size: 13px; }
+#inputTable tr.chain > td { white-space: normal; } /* строка цепочки не задаёт ширину таблицы */
+#inputTable tr.chain small { white-space: nowrap; }
 .grid tr.total > td,
 .grid tbody tr.total:hover > td {
   background: var(--total); font-weight: 700;
@@ -434,7 +441,7 @@ table.grid {
 /* ---------- Шаг 3: сколько времени ---------- */
 .hold { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .hold label { font-size: 17px; font-weight: 600; }
-#hold { width: 120px; height: 46px; font-size: 18px; font-weight: 600; text-align: right; }
+#hold { width: 136px; height: 46px; font-size: 18px; font-weight: 600; text-align: right; }
 #holdUnit { width: 136px; height: 46px; font-size: 16px; }
 .hold-dates {
   margin: 10px 0 0; padding: 7px 12px; border-radius: 8px;
@@ -444,7 +451,7 @@ table.grid {
 /* «Дополнительно…» — раскрывающийся блок для редких настроек */
 details.more { margin-top: 16px; border: 1px solid var(--rule); border-radius: 10px; background: var(--bar); }
 details.more > summary {
-  list-style: none; display: flex; align-items: center; gap: 10px;
+  list-style: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
   min-height: 48px; padding: 8px 14px; border-radius: 10px;
   cursor: pointer; font-size: 15px; font-weight: 600; color: var(--ink);
 }
@@ -530,6 +537,9 @@ details.more[open] > summary { border-bottom-left-radius: 0; border-bottom-right
 .atoms-toggle { font-size: 14px; color: var(--ink-2); white-space: nowrap; }
 /* Число атомов N — последний столбец таблицы; по умолчанию скрыт, чтобы не пугать */
 #resultPanel:not(:has(#showAtoms:checked)) #resultTable tr > :last-child:not([colspan]) { display: none; }
+#resultTable thead th, #resultTable tbody td:first-child:not(.iso) { white-space: normal; }
+/* все столбцы сразу (четыре срока, чистота, атомы) — плотнее, чтобы таблица помещалась на экране компьютера */
+#resultPanel:has(#showAtoms:checked) #resultTable:has(thead th:nth-child(8)) :is(th, td) { padding-left: 6px; padding-right: 6px; font-size: 13.5px; } /* «A(14 сут), МБк» в две строки, если сроков много — таблица без прокрутки вбок */
 
 .result-wrap { margin: 0 var(--pad); }
 
@@ -733,8 +743,10 @@ details.more[open] > summary { border-bottom-left-radius: 0; border-bottom-right
   .step-head h2 { font-size: 19px; padding-top: 1px; }
   .step-num { width: 30px; height: 30px; font-size: 16px; }
   .step-hint { font-size: 15px; }
-  #rootInput { font-size: 16px; padding: 0 12px; }
-  #addRootBtn { padding: 0 14px; }
+  /* поле изотопа во всю ширину, чтобы подсказка «Например, Cs-137 или цезий-137» была видна целиком; кнопка — под ним */
+  .root-add { flex-wrap: wrap; }
+  #rootInput { flex: 1 1 100%; font-size: 16px; padding: 0 12px; }
+  #addRootBtn { flex: 1 1 100%; padding: 0 14px; }
 
   /* таблицы — от края до края карточки */
   .step .table-wrap, .result-wrap { margin-left: calc(-1 * var(--pad)); margin-right: calc(-1 * var(--pad)); border-radius: 0; border-left: 0; border-right: 0; }
@@ -744,9 +756,18 @@ details.more[open] > summary { border-bottom-left-radius: 0; border-bottom-right
   .grid th:first-child, .grid td:first-child { padding-left: var(--pad); }
   .grid th:last-child, .grid td:last-child { padding-right: var(--pad); }
   .grid td.num input { min-width: 96px; max-width: 128px; font-size: 16px; }
-  #inputTable.mass-mode td.num input { min-width: 64px; max-width: 92px; padding: 0 6px; }
+  #inputTable.mass-mode td.num input, #inputTable.mass-mode td.molar input { width: 72px; padding: 0 3px; font-size: 15px; }
+  #inputTable td.t12 { white-space: normal; line-height: 1.25; } /* длинный T½ («4,468 млрд лет») с источником — в две строки, без прокрутки вбок */
+  #inputTable td.t12 .src { white-space: nowrap; }
+  /* место для столбца M: «45,59 мин» в две строки, в заголовке «T½» (полное название — для чтения с экрана и в подсказке ниже) */
+  #inputTable.mass-mode td.t12 { white-space: normal; line-height: 1.25; }
+  #inputTable.mass-mode .th-long { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  #inputTable.mass-mode .th-short { display: inline; font-size: 14px; }
   #inputTable.mass-mode th:not(:first-child):not(:last-child), #inputTable.mass-mode td:not(:first-child):not(:last-child) { padding-left: 5px; padding-right: 5px; }
-  #inputTable.mass-mode td.t12 .src { display: none; } /* место для столбца M: источник T½ — в подсказке ячейки */
+  /* при вводе массой «стабильный» — в две строки («стабиль-/ный», мягкий перенос), иначе столбец M не помещается */
+  #inputTable.mass-mode .stable-note { white-space: normal; line-height: 1.3; padding: 1px 5px; }
+  #inputTable.mass-mode td.t12 { font-size: 13px; }
+  #inputTable.mass-mode td.iso { font-size: 14.5px; }
   .grid td.t12 .src { margin-left: 4px; }
 
   .hold { gap: 8px; }
@@ -763,14 +784,15 @@ details.more[open] > summary { border-bottom-left-radius: 0; border-bottom-right
   .tab { flex: 1; padding: 0 4px; font-size: 15px; gap: 6px; }
   .tab svg { display: none; } /* четыре вкладки помещаются только подписями */
   .toolbar { padding-top: 12px; }
-  .result-tools .toolbar-actions { margin-left: 0; flex: 1 1 100%; justify-content: space-between; }
+  .result-tools .toolbar-actions { margin-left: 0; flex: 1 1 100%; flex-wrap: wrap; justify-content: space-between; }
+  .result-tools .toolbar-actions > button { flex: 1 0 auto; } /* не помещается рядом с галочкой — на всю ширину под ней */
   .read-help { gap: 2px 14px; }
   .legend { gap: 2px 12px; font-size: 13.5px; }
   .legend label { min-height: 32px; gap: 6px; }
   .legend-btn { height: 30px; }
   .chart-box { height: 320px; }
   .code { font-size: 12.5px; }
-  .fmt { padding: 0 11px; font-size: 13.5px; }
+  .fmt, .toolbar .fmt { padding: 0 11px; font-size: 13.5px; }
   #tp-formulas .toolbar-actions button span { display: none; }
   #tp-formulas .toolbar-actions button { width: 44px; padding: 0; }
   #tp-formulas .toolbar-actions { flex: 0 0 auto; margin-left: auto; justify-content: flex-end; }
@@ -787,14 +809,38 @@ details.more[open] > summary { border-bottom-left-radius: 0; border-bottom-right
   .dlg-foot { padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); }
   .dlg-foot button { flex: 1 1 auto; height: 44px; }
 }
+/* планшет и узкое окно: полное название не помещается рядом с меню и именем файла — остаётся значок (название — в заголовке окна) */
+@media (max-width: 899.98px) {
+  .app-name span { display: none; }
+  .app-name { margin-right: 6px; }
+}
+/* узкий телефон: в шапке после четырёх меню места под имя файла нет — остаётся только точка «не сохранено» */
+@media (max-width: 439.98px) {
+  #docName, .doc-ico { display: none; }
+  .doc-title { padding: 0; }
+}
 @media (max-width: 380px) {
   .menu-btn { padding: 0 5px; font-size: 15px; }
+  #inputTable.mass-mode td.num input, #inputTable.mass-mode td.molar input { width: 66px; padding: 0 3px; font-size: 14px; }
   .tab { font-size: 14.5px; }
-  #addRootBtn svg { display: none; }
-  #addRootBtn { padding: 0 12px; }
   #rootInput { padding: 0 10px; }
   .tab svg { display: none; }
   .intro h1 { font-size: 21px; }
+}
+
+/* самый узкий телефон (320 px): четыре меню в одну строку, подсказки в полях целиком */
+@media (max-width: 340px) {
+  :root { --pad: 12px; }
+  #inputTable.mass-mode td.num input, #inputTable.mass-mode td.molar input { width: 62px; }
+  #inputTable.mass-mode td.molar input::placeholder { font-size: 13px; }
+  .topbar { padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
+  .app-name { margin-right: 2px; }
+  .menubar { gap: 0; }
+  .menu-btn { padding: 0 4px; font-size: 14px; }
+  #rootInput::placeholder { font-size: 14px; }
+  .fmt, .toolbar .fmt { padding: 0 7px; }
+  #hold { font-size: 15px; }
+  .layout { padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); }
 }
 
 /* ---------- Печать ---------- */
@@ -931,7 +977,7 @@ details.more[open] > summary { border-bottom-left-radius: 0; border-bottom-right
 #inputPanel.locked .backcalc-hint,
 #inputPanel:has(#hold:disabled) .backcalc-hint { display: none; }
 .bc-grid .inp-unit { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.bc-grid .inp-unit input { width: 150px; min-width: 0; }
+.bc-grid .inp-unit input { width: 170px; min-width: 0; }
 .bc-grid select { max-width: 100%; }
 
 /* ---------- График: шкала и картинка ---------- */
