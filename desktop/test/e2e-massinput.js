@@ -85,7 +85,9 @@ const DOC = JSON.stringify({ format: 'halflife-calc', version: 3, roots: ['Ac-22
     await p.evaluate((t) => App.loadText(t, 'm.hlc'), JSON.stringify(doc));
     const mInp = '#inputTable input[data-molar="Ac-225"]';
     check(await p.isVisible(mInp) && await p.isVisible('#molarHint'), 'при вводе массой виден столбец «M, г/моль» и подсказка');
-    check(rel(num(await p.getAttribute(mInp, 'placeholder')), M) < 1e-6 && await p.inputValue(mInp) === '', 'пустое поле, серым — справочная M ' + await p.getAttribute(mInp, 'placeholder'));
+    // в поле — 3 знака после запятой (чтобы помещалось, версия 1.5), полное значение — во всплывающей подсказке
+    check(rel(num(await p.getAttribute(mInp, 'placeholder')), M) < 1e-5 && await p.inputValue(mInp) === '', 'пустое поле, серым — справочная M ' + await p.getAttribute(mInp, 'placeholder'));
+    check(rel(num(((await p.getAttribute(mInp, 'title')) || '').replace(/^.*справочная: ([\d\s ,.]+).*$/s, '$1')), M) < 1e-8, 'во всплывающей подсказке полная M: ' + await p.getAttribute(mInp, 'title'));
     await p.fill(mInp, '230');
     check(await p.evaluate(() => HLAmount.molarMass('Ac-225').M) === 230, 'расчёт берёт M = 230 г/моль');
     const docM = JSON.parse(await p.evaluate(() => App.serialize()));

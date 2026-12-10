@@ -20,7 +20,7 @@
   const android = window.AndroidHost || null; // Android WebView
 
   const APP_TITLE = 'Калькулятор радиоактивного распада';
-  const APP_VERSION = '1.4';
+  const APP_VERSION = '1.5';
   const UNTITLED = 'Без имени';
   const FILE_EXT = '.hlc';
   // Что ещё открывается через «Файл → Открыть…» и перетаскиванием: формулы и таблицы (HLImport)
@@ -226,8 +226,8 @@
     if (!AM) return '<td class="num molar"></td>';
     const base = AM.baseMolarMass(name);
     const own = state.molar[name];
-    const ph = isFinite(base.M) ? fmtInput(Number(base.M.toPrecision(9))) : '';
-    const tip = `Молярная масса ${name}, г/моль. Пусто — справочная: ${ph}${base.exact ? ' (AME 2020)' : ' (массовое число)'}`;
+    const ph = isFinite(base.M) ? base.M.toFixed(3).replace('.', ',') : ''; // всегда 3 знака — столбец ровный (214,000 под 213,999)
+    const tip = `Молярная масса ${name}, г/моль. Пусто — справочная: ${isFinite(base.M) ? fmtInput(Number(base.M.toPrecision(9))) : '—'}${base.exact ? ' (AME 2020)' : ' (массовое число)'}`;
     return `<td class="num molar"><input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" data-molar="${esc(name)}"` +
       ` value="${own > 0 ? esc(fmtInput(own)) : ''}" placeholder="${esc(ph)}" title="${esc(tip)}" aria-label="${esc(`Молярная масса ${name}, г/моль`)}"${state.locked ? ' disabled' : ''}></td>`;
   }
@@ -265,9 +265,9 @@
         const t12attrs = stable ? '' : ` tabindex="0" role="button" data-edit="${esc(x.name)}"`;
         const val = state.activities[x.name] != null ? state.activities[x.name] : '0';
         rows.push(`<tr data-name="${esc(x.name)}"${stable ? ' class="stable"' : ''}><td class="iso">${esc(x.name)}</td>` +
-          `<td class="t12${over ? ' overridden' : ''}${stable ? ' stable' : ''}"${t12attrs} title="${esc(title)}">${stable ? '—' : esc(C.fmtHalfLife(x.T))}` +
+          `<td class="t12${over ? ' overridden' : ''}${stable ? ' stable' : ''}"${t12attrs} title="${esc(title)}">${stable ? '—' : esc(SCH ? SCH.prettyE(C.fmtHalfLife(x.T)) : C.fmtHalfLife(x.T))}` +
           `${src ? ` <span class="src">${esc(src)}</span>` : ''}</td>` +
-          `<td class="num">${stable ? '<span class="stable-note" title="Стабильный изотоп: накапливается, начальная активность не задаётся">стабильный</span>'
+          `<td class="num">${stable ? '<span class="stable-note" title="Стабильный изотоп: накапливается, начальная активность не задаётся">стабиль&shy;ный</span>'
             : `<input type="text" inputmode="decimal" autocomplete="off" spellcheck="false" data-name="${esc(x.name)}" value="${esc(val)}" aria-label="${esc(inLabel(x.name))}"${state.locked ? ' disabled' : ''}>`}</td>` +
           molarCell(x.name) + '</tr>');
       }
@@ -2864,6 +2864,16 @@
   function openMenu(m) {
     closeMenus(); m.classList.add('open');
     const b = $('.menu-btn', m); if (b) b.setAttribute('aria-expanded', 'true');
+    fitMenu(m);
+  }
+  /** Открытое меню целиком на экране: у правого края сдвигается влево, внизу страницы — страница подкручивается. */
+  function fitMenu(m) {
+    const list = $('.menu-list', m); if (!list) return;
+    list.style.marginLeft = '';
+    const vw = document.documentElement.clientWidth;
+    const r = list.getBoundingClientRect();
+    if (r.right > vw - 8) list.style.marginLeft = Math.min(0, Math.round(vw - 8 - r.right)) + 'px';
+    if (r.bottom > innerHeight - 8 && !m.closest('.topbar')) list.scrollIntoView({ block: 'nearest' });
   }
   function bindMenus() {
     $$('.menu').forEach((m) => {

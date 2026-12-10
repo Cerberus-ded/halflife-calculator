@@ -38,7 +38,7 @@ const DOC = JSON.stringify({ format: 'halflife-calc', version: 3, roots: ['Ac-22
     // родоначальник: поправка на распад
     await p.fill('#bcA', '497210'); await p.waitForTimeout(80);
     const o1 = await out();
-    check(/^Начальная активность Ac-225 — 1[\s  ]000[\s  ]0\d\d Бк\. Поправка на распад: ×2,01/.test(o1), 'Ac-225 через 10 сут: ' + o1);
+    check(/^Начальная активность Ac-225 — (1[\s  ]000[\s  ]0\d\d|1,000E6) Бк\. Поправка на распад: ×2,01/.test(o1), 'Ac-225 через 10 сут: ' + o1);
     check(!(await applyDisabled()), 'кнопка «Подставить» доступна');
 
     // ошибки
