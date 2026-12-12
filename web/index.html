@@ -2,6 +2,10 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
+<!-- Защита: скрипты и стили только свои, сеть — только сайт IAEA (обновление данных), без фреймов, форм и плагинов.
+     Тот же список в заголовках компактной версии для Windows (windows/server.go), проверка — tests/check_security.js -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://www-nds.iaea.org; worker-src 'self'; manifest-src 'self'; media-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Калькулятор радиоактивного распада</title>
 <meta name="description" content="Простой офлайн-калькулятор радиоактивного распада: сколько активности останется через заданное время, вся цепочка распада, график и экспорт в Excel">

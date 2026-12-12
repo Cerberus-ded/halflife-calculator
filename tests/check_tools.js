@@ -78,6 +78,45 @@ const T = require(path.join(WEB, 'tools.js'));
   let bad = ''; try { T.parseIaeaCsv('a,b\n1,2'); } catch (e) { bad = e.message; }
   ok(/не выгрузка IAEA/.test(bad), 'чужой CSV отклоняется с понятным сообщением');
 
+  // ---- проверка обновления перед применением (защита от повреждённых и подменённых данных) ----
+  const { iaeaCsv } = require('./iaea_fixture.js');
+  const full = T.checkIaea(DB, T.parseIaeaCsv(iaeaCsv({ 'Ac-225': { hl: 9.95, unit: 'd', unc: 0.03 } })));
+  ok(full.ok && full.changes.length === 1 && full.changes[0].name === 'Ac-225' && full.rejected.length === 0 && full.matched > 900,
+    `полная выгрузка принята: изменён ${full.ok && full.changes.map((c) => c.name)}, совпали ${full.same}`);
+  const small = T.checkIaea(DB, parsed);
+  ok(!small.ok && /эталонных/.test(small.error), 'неполная выгрузка (без эталонов) отклонена');
+  const noRef = T.checkIaea(DB, T.parseIaeaCsv(iaeaCsv({}, { drop: ['Co-60'] })));
+  ok(!noRef.ok && /Co-60/.test(noRef.error), 'без эталонного Co-60 — отказ');
+  const fake = T.checkIaea(DB, T.parseIaeaCsv(iaeaCsv({ 'Cs-137': { hl: 31.5, unit: 'y' } })));
+  ok(!fake.ok && /Cs-137/.test(fake.error) && /подменены/.test(fake.error), 'подмена эталона Cs-137 (30,08 → 31,5 года) — отказ');
+  const fewMatched = T.checkIaea(DB, T.parseIaeaCsv(iaeaCsv({}, { only: T.IAEA_REFERENCE.concat(['Ac-225', 'Ra-224']) })));
+  ok(!fewMatched.ok && /около тысячи/.test(fewMatched.error), 'выгрузка из нескольких строк — отказ');
+  const x3 = T.checkIaea(DB, T.parseIaeaCsv(iaeaCsv({ 'Ac-225': { hl: 30, unit: 'd' }, 'Ra-224': { hl: 3.7, unit: 'd' } })));
+  ok(x3.ok && x3.rejected.length === 1 && x3.rejected[0].name === 'Ac-225' && x3.changes.some((c) => c.name === 'Ra-224'),
+    'изменение в 3 раза (Ac-225) не применяется, обычное (Ra-224) — применяется');
+  const mods = {};
+  Object.keys(DB).filter((n) => /^[A-Z][a-z]?-\d+$/.test(n) && DB[n][0] != null && DB[n][1] === 'I' && !T.IAEA_REFERENCE.includes(n)).slice(0, 150)
+    .forEach((n) => { mods[n] = { hl: DB[n][0] * 1.05, unit: 's' }; });
+  const mass = T.checkIaea(DB, T.parseIaeaCsv(iaeaCsv(mods)));
+  ok(!mass.ok && /сразу 150/.test(mass.error), 'массовое изменение (150 изотопов на 5 %) — отказ');
+  let dup = ''; try { T.parseIaeaCsv(iaeaCsv({}, { extra: ['55,82,Cs,,,,,,0,,,7/2+,31,,,y,,,B-,100,'] })); } catch (e) { dup = e.message; }
+  ok(/два разных периода/.test(dup), 'два разных T½ у одного изотопа — отказ');
+  let huge = ''; try { T.parseIaeaCsv('z,n,symbol,half_life,unit_hl\n' + 'x'.repeat(33 * 1024 * 1024)); } catch (e) { huge = e.message; }
+  ok(/слишком большой/.test(huge), 'файл больше 32 МБ — отказ');
+  let bin = ''; try { T.parseIaeaCsv('z,n,symbol,half_life,unit_hl\n1,2,H,\u0000,y'); } catch (e) { bin = e.message; }
+  ok(/не текстовый/.test(bin), 'двоичный файл — отказ');
+  // сохранённое обновление проверяется при запуске
+  const good = { date: '2026-12-12T00:00:00.000Z', changes: { 'Ac-225': 9.95 * 86400 }, unc: { 'Ac-225': 0.003, 'Нет-1': 0.1, 'Ra-224': 5 } };
+  const st = T.checkStoredIaea(DB, good);
+  ok(st && st.changes['Ac-225'] === 9.95 * 86400 && Object.keys(st.unc).join() === 'Ac-225', 'сохранённое обновление принято, лишнее отброшено');
+  const tampered = [
+    { date: 'x', changes: {} }, null, 'строка', { date: good.date, changes: [] },
+    { date: good.date, changes: { 'Ac-225': -1 } }, { date: good.date, changes: { 'Ac-225': 'много' } },
+    { date: good.date, changes: { 'Cs-137': DB['Cs-137'][0] * 1.05 } }, { date: good.date, changes: { 'Ac-225': DB['Ac-225'][0] * 10 } },
+    { date: good.date, changes: { 'Pb-208': 1 } }, JSON.parse('{"date":"2026-12-12","changes":{"__proto__":1}}'), { date: good.date, changes: { 'Нет-1': 1 } },
+  ];
+  ok(tampered.every((u) => T.checkStoredIaea(DB, u) === null), 'изменённая или повреждённая запись обновления не применяется');
+
   // ---- протокол .docx ----
   const blob = T.docx([{ h1: 'Протокол расчёта' }, { p: 'Выдержка: 7 сут' }, { table: [['Изотоп', 'A, Бк'], ['Th-229', '1E6'], ['Ra-225 & <x>', '2']], header: true, alignRight: [1] }, { mono: 'N(t) = ...\nвторая строка' }], { title: 'Тест' });
   const file = path.join(os.tmpdir(), 'hl-test-protocol.docx');

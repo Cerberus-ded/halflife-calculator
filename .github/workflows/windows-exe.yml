@@ -1,11 +1,15 @@
-# Компактная версия для Windows (папка windows/): сборка halflife-calc.exe на Linux и запуск на настоящей Windows.
+# Компактная версия для Windows (папка windows/): сборка halflife-calc.exe и установщика на Linux и запуск на настоящей Windows.
 # Самопроверка (--selftest) считает пример в окне WebView2, сохраняет файлы через оболочку, проверяет второй запуск
 # с файлом и делает снимок экрана (в журнале между SCREENSHOT-BEGIN и SCREENSHOT-END, base64 PNG).
+# Защита (1.6): окно отрезано от сети (переход на чужой сайт блокируется), запись без диалога только в выбранные
+# файлы, загрузка — только выгрузка IAEA (настоящая выгрузка скачивается и проверяется).
+# Установщик: тихая установка, ярлыки, «Приложения», связь с .hlc, запуск установленной программы, повторная
+# установка поверх, удаление.
 name: Компактная версия для Windows
 
 on:
   pull_request:
-    paths: ['windows/**', 'web/**', '.github/workflows/windows-exe.yml']
+    paths: ['windows/**', 'web/**', 'desktop/package.json', '.github/workflows/windows-exe.yml']
   workflow_dispatch:
 
 permissions:
@@ -21,10 +25,13 @@ jobs:
         with:
           go-version-file: windows/go.mod
           cache-dependency-path: windows/go.sum
-      - name: windres (значок и сведения о файле)
-        run: sudo apt-get update -q && sudo apt-get install -y -q binutils-mingw-w64-x86-64
+      - name: windres (значок и сведения о файле) и NSIS (установщик)
+        run: sudo apt-get update -q && sudo apt-get install -y -q binutils-mingw-w64-x86-64 nsis
       - name: Сборка
-        run: bash windows/build.sh "$RUNNER_TEMP/out"
+        run: |
+          bash windows/build.sh "$RUNNER_TEMP/out"
+          bash windows/installer/build.sh "$RUNNER_TEMP/out" "$RUNNER_TEMP/out"
+          mv "$RUNNER_TEMP"/out/halflife-calc-*-setup.exe "$RUNNER_TEMP/out/halflife-calc-setup.exe"
       - name: Проверки Go
         working-directory: windows
         run: |
@@ -34,7 +41,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: halflife-calc-exe
-          path: ${{ runner.temp }}/out/halflife-calc.exe
+          path: |
+            ${{ runner.temp }}/out/halflife-calc.exe
+            ${{ runner.temp }}/out/halflife-calc-setup.exe
           retention-days: 7
 
   windows:
@@ -101,4 +110,76 @@ jobs:
           if ($bytes.Length -ne 6 -or $bytes[0] -ne 80 -or $bytes[5] -ne 255) { throw 'Байты сохранены неверно' }
           if ((Get-Content (Join-Path $dir 'selftest-text.hlc') -Raw) -notmatch '"format":\s*"halflife-calc"') { throw 'Расчёт сохранён неверно' }
           if ($p.ExitCode -ne 0) { throw "Программа завершилась с кодом $($p.ExitCode)" }
+          "IAEA: $($r.iaea | ConvertTo-Json -Compress)"
+          $guard = Join-Path $dir 'out.guard.json'
+          if (-not (Test-Path $guard)) { throw 'Нет итога проверки защиты окна (out.guard.json)' }
+          $gd = Get-Content $guard -Raw | ConvertFrom-Json
+          "Защита окна: ограничено = $($gd.guarded), заблокировано запросов = $($gd.blocked)"
+          if (-not $gd.guarded -or $gd.blocked -lt 1) { throw 'Окно программы не ограничено своим адресом' }
+          if (Test-Path 'C:\hl-selftest-denied.hlc') { throw 'Страница записала файл без диалога' }
           'Всё в порядке'
+
+      - name: Установщик — установка, запуск, связь с .hlc, удаление
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Resolve-Path 'exe\halflife-calc-setup.exe').Path
+          "Установщик: {0:N0} КБ" -f ((Get-Item $setup).Length / 1KB)
+          $app = 'Калькулятор радиоактивного распада'
+          $dir = Join-Path $env:ProgramFiles 'HalflifeCalc'
+          $exe = Join-Path $dir 'halflife-calc.exe'
+          $un = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\HalflifeCalc'
+          $p = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+          "Установка: код $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw 'Установка не прошла' }
+          if (-not (Test-Path $exe)) { throw "Нет $exe" }
+          $u = Get-ItemProperty $un
+          "В «Приложениях»: $($u.DisplayName) $($u.DisplayVersion), $($u.Publisher), размер $($u.EstimatedSize) КБ"
+          if ($u.DisplayName -ne $app -or -not $u.DisplayVersion -or $u.UninstallString -notmatch 'uninstall\.exe') { throw 'Нет записи в «Приложениях»' }
+          $start = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\$app.lnk"
+          $desk = Join-Path $env:PUBLIC "Desktop\$app.lnk"
+          if (-not (Test-Path $start)) { throw 'Нет ярлыка в меню «Пуск»' }
+          if (-not (Test-Path $desk)) { throw 'Нет ярлыка на рабочем столе' }
+          $assoc = (Get-ItemProperty 'HKLM:\SOFTWARE\Classes\.hlc').'(default)'
+          $cmd = (Get-ItemProperty 'HKLM:\SOFTWARE\Classes\HalflifeCalc.hlc\shell\open\command').'(default)'
+          "Файлы .hlc: $assoc → $cmd"
+          if ($assoc -ne 'HalflifeCalc.hlc' -or $cmd -notlike "*$exe*") { throw 'Файлы .hlc не связаны с программой' }
+
+          # повторная установка поверх (обновление)
+          $p = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Повторная установка не прошла' }
+
+          # установленная программа: самопроверка, затем файл .hlc двойным щелчком (через связь с программой)
+          $t = Join-Path $env:RUNNER_TEMP 'установленная'
+          New-Item -ItemType Directory -Force $t | Out-Null
+          $out = Join-Path $t 'out.json'
+          $p = Start-Process -FilePath $exe -ArgumentList '--selftest', "`"$out`"", '--hold', '25' -PassThru
+          $null = $p.Handle
+          for ($i = 0; $i -lt 120 -and -not (Test-Path $out); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path $out)) { throw 'Установленная программа не ответила' }
+          $r = Get-Content $out -Raw | ConvertFrom-Json
+          "Установленная программа: версия $($r.version), ok = $($r.ok)"
+          if (-not $r.ok) { Get-Content $out -Raw; throw 'Самопроверка установленной программы не прошла' }
+          $hlc = Join-Path $t 'двойной щелчок.hlc'
+          Set-Content -Path $hlc -Encoding utf8NoBOM -Value '{"format":"halflife-calc","version":4,"roots":["Co-60"],"activities":{"Co-60":1000},"hold":1,"holdUnit":"y"}'
+          Start-Process -FilePath $hlc
+          $open = Join-Path $t 'out.open.json'
+          for ($i = 0; $i -lt 20 -and -not (Test-Path $open); $i++) { Start-Sleep 1 }
+          if (-not (Test-Path $open)) { throw 'Файл .hlc не открылся двойным щелчком' }
+          $o = Get-Content $open -Raw | ConvertFrom-Json
+          "Двойной щелчок по .hlc: $($o.roots -join ', ') — $($o.name)"
+          if ($o.roots -notcontains 'Co-60') { throw 'Открылся не тот файл' }
+          $null = $p.WaitForExit(90000)
+
+          # удаление
+          $p = Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', "_?=$dir" -Wait -PassThru
+          "Удаление: код $($p.ExitCode)"
+          Remove-Item (Join-Path $dir 'uninstall.exe') -ErrorAction SilentlyContinue
+          Remove-Item $dir -ErrorAction SilentlyContinue
+          if (Test-Path $exe) { throw 'Программа не удалена' }
+          if (Test-Path $un) { throw 'Запись в «Приложениях» осталась' }
+          if ((Test-Path $start) -or (Test-Path $desk)) { throw 'Ярлыки остались' }
+          if (Test-Path 'HKLM:\SOFTWARE\Classes\HalflifeCalc.hlc') { throw 'Связь с .hlc осталась' }
+          $left = (Get-ItemProperty 'HKLM:\SOFTWARE\Classes\.hlc' -ErrorAction SilentlyContinue).'(default)'
+          if ($left -eq 'HalflifeCalc.hlc') { throw 'Расширение .hlc всё ещё указывает на программу' }
+          'Установщик в порядке'

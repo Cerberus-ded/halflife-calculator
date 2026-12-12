@@ -13,10 +13,10 @@ let fails = 0;
 const check = (c, m) => { console.log((c ? '  ✓ ' : '  ✗ ') + m); if (!c) fails++; };
 
 const DOC = JSON.stringify({ format: 'halflife-calc', version: 3, roots: ['Ac-225', 'Ac-227'], activities: { 'Ac-225': 1e6, 'Ac-227': 100 }, hold: 10, holdUnit: 'd' });
-const CSV = 'z,n,symbol,radius,unc_r,abundance,unc_a,energy_shift,energy,unc_e,ripl_shift,jp,half_life,operator_hl,unc_hl,unit_hl,half_life_sec,unc_hls,decay_1,decay_1_%,unc_1\n' +
-  '89,136,Ac,,,,,,0,,,3/2-,9.95,,0.03,d,859680,,A,100,\n' +
-  '89,138,Ac,,,,,,0,,,3/2-,21.772,,0.003,y,6.87E8,,B-,98.62,\n' +
-  '90,139,Th,,,,,,0,,,"5/2+",7880,,120,y,2.48E11,,A,100,\n';
+// полная выгрузка IAEA из встроенной базы (проверка обновления требует полную), у Ac-225 — другое значение
+const CSV = require(path.join(__dirname, '..', '..', 'tests', 'iaea_fixture.js')).iaeaCsv({
+  'Ac-225': { hl: 9.95, unit: 'd', unc: 0.03 }, 'Ac-227': { hl: 21.772, unit: 'y', unc: 0.003 }, 'Th-229': { hl: 7880, unit: 'y', unc: 120 },
+});
 
 (async () => {
   console.log('Сценарии: чистота, погрешность, подбор, протокол, обновление IAEA');

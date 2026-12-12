@@ -5,7 +5,7 @@
  *  - разбор выгрузки IAEA LiveChart (CSV ground_states) и обновление периодов полураспада в базе;
  *  - сборка протокола в формате Word (.docx);
  *  - генератор с многократными отборами (элюирование дочернего элемента через равные промежутки).
- * API: window.HLTools = {evaluator, purityAt, findHold, uncertainty, parseIaeaCsv, applyIaea, docx, generator, elementsOf, elementOf}.
+ * API: window.HLTools = {evaluator, purityAt, findHold, uncertainty, parseIaeaCsv, applyIaea, checkIaea, checkStoredIaea, docx, generator, elementsOf, elementOf}.
  * Активности — в Бк, время — в секундах, доли — от 0 до 1.
  */
 (function (global) {
@@ -199,9 +199,16 @@
     return rows.filter((r) => r.length > 1 || r[0] !== '');
   }
   const IAEA_UNITS = { y: 365.2422 * 86400, d: 86400, h: 3600, m: 60, min: 60, s: 1, ms: 1e-3, us: 1e-6, 'µs': 1e-6, 'μs': 1e-6, ns: 1e-9, ps: 1e-12, fs: 1e-15, as: 1e-18 };
-  /** CSV «ground_states» IAEA → {items: [{name, T, u}], total}. T — секунды, u — относительная погрешность (или null). */
+  // Защита обновления: выгрузка IAEA занимает 1–3 МБ; T½ вне 1e-30…1e40 с физически не бывает.
+  const IAEA_MAX_BYTES = 32 * 1024 * 1024;
+  const T_MIN = 1e-30, T_MAX = 1e40;
+  /** CSV «ground_states» IAEA → {items: [{name, T, u}], total, skipped}. T — секунды, u — относительная погрешность (или null).
+   * Отклоняет слишком большие и двоичные файлы, а также файлы с двумя разными T½ у одного изотопа. */
   function parseIaeaCsv(text) {
-    const rows = parseCsv(String(text || '').replace(/^﻿/, ''));
+    text = String(text || '');
+    if (text.length > IAEA_MAX_BYTES) throw new Error('Файл слишком большой для выгрузки IAEA (больше 32 МБ).');
+    if (text.indexOf('\u0000') >= 0) throw new Error('Это не текстовый файл: выгрузка IAEA — таблица CSV.');
+    const rows = parseCsv(text.replace(/^\ufeff/, ''));
     if (!rows.length) throw new Error('Файл пустой.');
     const head = rows[0].map((h) => h.trim().toLowerCase());
     const col = (k) => head.indexOf(k);
@@ -209,10 +216,11 @@
     const miss = need.filter((k) => col(k) < 0);
     if (miss.length) throw new Error('Это не выгрузка IAEA LiveChart (нет столбцов ' + miss.join(', ') + ').');
     const iz = col('z'), inn = col('n'), isym = col('symbol'), ihl = col('half_life'), iu = col('unit_hl'), iunc = col('unc_hl'), isec = col('half_life_sec');
-    const items = [];
+    const items = [], seen = {};
+    let skipped = 0;
     for (const r of rows.slice(1)) {
       const z = parseInt(r[iz], 10), nn = parseInt(r[inn], 10), sym = String(r[isym] || '').trim();
-      if (!sym || !(z >= 0) || !(nn >= 0)) continue;
+      if (!sym || !(z >= 0) || !(nn >= 0) || z > 200 || nn > 400 || !/^[A-Za-z]{1,3}$/.test(sym)) { skipped++; continue; }
       const hlRaw = String(r[ihl] || '').trim();
       if (!hlRaw || /stable/i.test(hlRaw)) continue;
       const hl = Number(hlRaw.replace(',', '.'));
@@ -221,12 +229,19 @@
       if (isFinite(hl) && hl > 0 && IAEA_UNITS[unit]) T = hl * IAEA_UNITS[unit];
       else if (isec >= 0 && Number(r[isec]) > 0) T = Number(r[isec]);
       if (!(T > 0) || !isFinite(T)) continue;
+      if (T < T_MIN || T > T_MAX) { skipped++; continue; }
       const unc = iunc >= 0 ? Number(String(r[iunc] || '').replace(',', '.')) : NaN;
       const name = sym[0].toUpperCase() + sym.slice(1).toLowerCase() + '-' + (z + nn);
-      items.push({ name, T, u: isFinite(hl) && hl > 0 && unc > 0 && isFinite(unc) ? unc / hl : null });
+      if (seen[name] != null) {
+        if (Math.abs(seen[name] - T) > 1e-6 * T) throw new Error(`В файле два разных периода полураспада ${name} — данные повреждены.`);
+        continue;
+      }
+      seen[name] = T;
+      const u = isFinite(hl) && hl > 0 && unc > 0 && isFinite(unc) ? unc / hl : null;
+      items.push({ name, T, u: u != null && u < 1 ? u : null });
     }
     if (!items.length) throw new Error('В файле не нашлось периодов полураспада.');
-    return { items, total: rows.length - 1 };
+    return { items, total: rows.length - 1, skipped };
   }
   /**
    * Сравнивает выгрузку с базой db (NUCDB). Меняются только радиоактивные нуклиды базы (основные состояния).
@@ -242,6 +257,74 @@
       changes.push({ name: it.name, old: rec[0], T: it.T, u: it.u });
     }
     return { changes, same, unc };
+  }
+
+  // ---------- проверка обновления перед применением ----------
+  // Эталонные изотопы: их T½ известны с точностью лучше 0,1 % и годами не меняются. Если в загруженных данных
+  // хоть один из них отличается от встроенной базы больше чем на 1 % или отсутствует, данные не принимаются.
+  const IAEA_REFERENCE = ['H-3', 'C-14', 'Na-22', 'K-40', 'Co-60', 'Sr-90', 'I-131', 'Cs-134', 'Cs-137', 'Ra-226', 'Th-232', 'U-235', 'U-238', 'Pu-239', 'Am-241'];
+  const IAEA_LIMITS = {
+    refTol: 0.01, // эталоны — не больше 1 %
+    minMatched: 500, // полная выгрузка содержит почти все ~1000 изотопов базы из IAEA
+    maxFactor: 2, // изменение T½ больше чем в 2 раза не применяется (возможна ошибка данных)
+    bigTol: 0.01, maxBigShare: 0.1, // больше 1 % сразу у 10 % изотопов — данные подозрительные
+  };
+  const rel = (a, b) => Math.abs(a / b - 1);
+  /**
+   * Проверяет выгрузку IAEA перед применением к встроенной базе db.
+   * → {ok: true, changes, rejected, same, unc, matched} или {ok: false, error}.
+   * rejected — изменения больше чем в maxFactor раз: они не применяются и показываются пользователю.
+   */
+  function checkIaea(db, parsed) {
+    const L = IAEA_LIMITS;
+    if (!parsed || !Array.isArray(parsed.items)) return { ok: false, error: 'Нет данных.' };
+    const cmp = applyIaea(db, parsed);
+    const byName = {};
+    for (const it of parsed.items) byName[it.name] = it;
+    const missing = [], off = [];
+    for (const n of IAEA_REFERENCE) {
+      const rec = db[n], it = byName[n];
+      if (!rec || rec[0] == null) continue;
+      if (!it) missing.push(n);
+      else if (rel(it.T, rec[0]) > L.refTol) off.push(n);
+    }
+    if (off.length) return { ok: false, error: `Эталонные изотопы (${off.join(', ')}) в загруженных данных отличаются от известных значений больше чем на 1 %. Данные повреждены или подменены — обновление не применено.` };
+    if (missing.length) return { ok: false, error: `В файле нет эталонных изотопов (${missing.join(', ')}) — это не полная выгрузка IAEA. Обновление не применено.` };
+    const matched = cmp.same + cmp.changes.length;
+    if (matched < L.minMatched) return { ok: false, error: `В файле только ${matched} изотопов из базы программы, а в полной выгрузке IAEA их около тысячи. Обновление не применено.` };
+    const big = cmp.changes.filter((c) => rel(c.T, c.old) > L.bigTol).length;
+    if (big > L.maxBigShare * matched) return { ok: false, error: `Больше чем на 1 % отличаются сразу ${big} изотопов из ${matched}. Настоящие обновления IAEA так много не меняют — данные повреждены или подменены. Обновление не применено.` };
+    const changes = [], rejected = [];
+    for (const c of cmp.changes) {
+      const f = c.T / c.old;
+      if (f > L.maxFactor || f < 1 / L.maxFactor) rejected.push(Object.assign({ factor: f }, c));
+      else changes.push(c);
+    }
+    return { ok: true, changes, rejected, same: cmp.same, unc: cmp.unc, matched };
+  }
+  /**
+   * Проверка сохранённого на устройстве обновления (localStorage) при запуске: те же пределы, что при загрузке.
+   * → очищенная копия {date, changes, unc} или null (запись повреждена или изменена — её не применяют).
+   */
+  function checkStoredIaea(db, upd) {
+    const L = IAEA_LIMITS;
+    if (!upd || typeof upd !== 'object' || !upd.changes || typeof upd.changes !== 'object' || Array.isArray(upd.changes)) return null;
+    const date = new Date(upd.date);
+    if (!isFinite(date.getTime())) return null;
+    const changes = {};
+    for (const [n, T] of Object.entries(upd.changes)) {
+      const rec = Object.prototype.hasOwnProperty.call(db, n) ? db[n] : null;
+      if (!rec || rec[0] == null || typeof T !== 'number' || !isFinite(T) || !(T > 0)) return null;
+      const f = T / rec[0];
+      if (f > L.maxFactor || f < 1 / L.maxFactor) return null;
+      if (IAEA_REFERENCE.includes(n) && rel(T, rec[0]) > L.refTol) return null;
+      changes[n] = T;
+    }
+    const unc = {};
+    if (upd.unc && typeof upd.unc === 'object') {
+      for (const [n, u] of Object.entries(upd.unc)) if (Object.prototype.hasOwnProperty.call(db, n) && typeof u === 'number' && u > 0 && u < 1) unc[n] = u;
+    }
+    return { date: date.toISOString(), changes, unc };
   }
 
   // ---------- протокол .docx ----------
@@ -439,7 +522,7 @@
     return { ok: true, A0, k, perBase: a };
   }
 
-  const api = { evaluator, purityAt, findHold, uncertainty, parseIaeaCsv, applyIaea, docx, parseCsv, generator, elementsOf, elementOf, backCalc };
+  const api = { evaluator, purityAt, findHold, uncertainty, parseIaeaCsv, applyIaea, checkIaea, checkStoredIaea, IAEA_REFERENCE, IAEA_LIMITS, docx, parseCsv, generator, elementsOf, elementOf, backCalc };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else global.HLTools = api;
 })(typeof window !== 'undefined' ? window : globalThis);
