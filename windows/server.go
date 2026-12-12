@@ -1,6 +1,11 @@
 // Компактная версия для Windows: веб-версия (папка web/) зашита в exe и отдаётся окну WebView2
 // маленьким сервером на 127.0.0.1. Сеть наружу не нужна, порт снаружи компьютера не виден.
 //
+// Защита сервера: отвечает только на адрес 127.0.0.1:порт или localhost:порт (чужой сайт не подменит адрес
+// через DNS), запрещает показывать страницу во фрейме, задаёт строгую политику CSP (страница не может ничего
+// загружать из сети), а передать файл в открытое окно можно только с ключом из папки программы
+// и только не из браузера.
+//
 // Порт постоянный (47811, при занятости — следующие), чтобы у страницы был один и тот же адрес:
 // так между запусками сохраняются черновик, недавние расчёты и настройки (localStorage).
 // Если программа той же версии уже открыта, второй запуск передаёт ей файл и закрывается.
@@ -9,6 +14,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/subtle"
 	"embed"
 	"encoding/base64"
 	"encoding/hex"
@@ -41,6 +47,23 @@ const (
 	portTries = 10
 	maxFile   = 64 << 20 // файлы расчёта и формул — до 64 МБ
 )
+
+// pageCSP — что разрешено странице: скрипты и стили только свои, картинки свои, data: и blob: (схема, PNG),
+// сеть — только свой сервер (выгрузку IAEA скачивает сама программа, а не страница), без фреймов, форм и плагинов.
+const pageCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
+	"font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; media-src 'none'; object-src 'none'; " +
+	"frame-src 'none'; child-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'"
+
+// securityHeaders — заголовки для каждого ответа сервера.
+var securityHeaders = map[string]string{
+	"Content-Security-Policy":      pageCSP,
+	"X-Content-Type-Options":       "nosniff",
+	"X-Frame-Options":              "DENY",
+	"Referrer-Policy":              "no-referrer",
+	"Cross-Origin-Opener-Policy":   "same-origin",
+	"Cross-Origin-Resource-Policy": "same-origin",
+	"Permissions-Policy":           "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), hid=(), bluetooth=(), midi=()",
+}
 
 // Типы файлов задаём сами: на Windows mime.TypeByExtension берёт их из реестра, а там бывает что угодно.
 var contentTypes = map[string]string{
@@ -139,6 +162,10 @@ func (s *server) handler() http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/__hl/ping", func(w http.ResponseWriter, r *http.Request) {
+		if fromBrowser(r) {
+			http.Error(w, "нет доступа", http.StatusForbidden)
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = io.WriteString(w, pingID())
@@ -148,11 +175,16 @@ func (s *server) handler() http.Handler {
 			http.Error(w, "POST", http.StatusMethodNotAllowed)
 			return
 		}
+		// файл передаёт только второй запуск программы: браузер (чужая страница) сюда не допускается
+		if fromBrowser(r) || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			http.Error(w, "нет доступа", http.StatusForbidden)
+			return
+		}
 		var req struct {
 			Token string    `json:"token"`
 			File  *hostFile `json:"file"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, maxFile*2)).Decode(&req); err != nil || req.Token == "" || req.Token != s.token {
+		if err := json.NewDecoder(io.LimitReader(r.Body, maxFile*2)).Decode(&req); err != nil || !s.tokenOK(req.Token) {
 			http.Error(w, "нет доступа", http.StatusForbidden)
 			return
 		}
@@ -182,10 +214,36 @@ func (s *server) handler() http.Handler {
 		h := w.Header()
 		h.Set("Content-Type", ct)
 		h.Set("Cache-Control", "no-store") // новая версия exe — сразу новые файлы, без старого кэша WebView2
-		h.Set("X-Content-Type-Options", "nosniff")
 		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 	})
-	return mux
+	return s.guard(mux)
+}
+
+// guard пропускает только запросы на свой адрес (127.0.0.1:порт или localhost:порт) и добавляет заголовки защиты.
+// Проверка адреса защищает от подмены DNS: чужой сайт не сможет выдать себя за этот сервер.
+func (s *server) guard(next http.Handler) http.Handler {
+	_, port, _ := net.SplitHostPort(s.ln.Addr().String())
+	allowed := map[string]bool{"127.0.0.1:" + port: true, "localhost:" + port: true}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for k, v := range securityHeaders {
+			w.Header().Set(k, v)
+		}
+		if !allowed[strings.ToLower(r.Host)] {
+			http.Error(w, "нет доступа", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// fromBrowser — запрос пришёл из браузера или окна со страницей (у программы таких заголовков нет).
+func fromBrowser(r *http.Request) bool {
+	return r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" || r.Header.Get("Sec-Fetch-Mode") != ""
+}
+
+// tokenOK — ключ передачи файла; сравнение за постоянное время.
+func (s *server) tokenOK(t string) bool {
+	return t != "" && len(t) == len(s.token) && subtle.ConstantTimeCompare([]byte(t), []byte(s.token)) == 1
 }
 
 // ping — отвечает ли на адресе эта же программа той же версии.
@@ -232,7 +290,8 @@ func startServer(ln net.Listener, onOpen func(*hostFile)) *server {
 	s := &server{ln: ln, url: "http://" + ln.Addr().String() + "/", token: newToken(), onOpen: onOpen}
 	b, _ := json.Marshal(instanceInfo{Token: s.token, Version: version, PID: os.Getpid()})
 	_ = os.WriteFile(instancePath(ln.Addr().String()), b, 0o600)
-	go func() { _ = http.Serve(ln, s.handler()) }()
+	hs := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
+	go func() { _ = hs.Serve(ln) }()
 	return s
 }
 

@@ -11,6 +11,12 @@
 # APK собирают отдельно (android/build.sh): ключ подписи не хранится в открытом репозитории (с другим ключом
 # обновление на телефоне не встанет). Подписанный APK кладут в ветку android-builds (apk/halflife-calc-X.Y.apk):
 # если он там уже есть, релиз берёт его отсюда, а если появится позже — его прикрепит workflow ветки android-builds.
+#
+# С версии 1.6: установщик для Windows (NSIS) со встроенным установщиком WebView2 от Microsoft (подпись Microsoft
+# проверяется на Windows перед встраиванием), файл контрольных сумм SHA256SUMS.txt и подтверждение сборки GitHub
+# (attestation: файлы собраны этим workflow из этого коммита; проверка — gh attestation verify <файл> --repo …).
+# Подпись Authenticode: если в секретах репозитория есть WINDOWS_CERT_PFX (сертификат .pfx в base64)
+# и WINDOWS_CERT_PASSWORD, exe и установщик подписываются; без сертификата шаг пропускается.
 name: Выпуск версии
 
 on:
@@ -26,14 +32,39 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
+  webview2:
+    name: Установщик WebView2 от Microsoft (проверка подписи)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Скачать и проверить подпись
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $f = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $f -UseBasicParsing
+          $sig = Get-AuthenticodeSignature $f
+          "Подпись: $($sig.Status), $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'Подпись Microsoft не подтверждена' }
+          (Get-FileHash $f -Algorithm SHA256).Hash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webview2-bootstrapper
+          path: ${{ runner.temp }}/MicrosoftEdgeWebview2Setup.exe
+          retention-days: 1
+
   release:
     name: Тег, сборки и релиз
+    needs: webview2
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -77,6 +108,7 @@ jobs:
           node tests/check_presets.js
           if [ -f tests/check_import.js ]; then node tests/check_import.js; fi
           if [ -f tests/check_version.js ]; then node tests/check_version.js; fi
+          if [ -f tests/check_security.js ]; then node tests/check_security.js; fi
 
       - name: Сборка для Windows и веб-архив
         if: steps.v.outputs.exists == 'false'
@@ -91,12 +123,37 @@ jobs:
           mv "$RUNNER_TEMP/dist/halflife-calc-win-x64.zip" "$RUNNER_TEMP/release/halflife-calc-$v-win-x64.zip"
           mv "$RUNNER_TEMP/dist/halflife-calc-web.zip" "$RUNNER_TEMP/release/halflife-calc-$v-web.zip"
 
-      - name: Компактная версия для Windows (exe)
+      - uses: actions/download-artifact@v4
         if: steps.v.outputs.exists == 'false'
+        with:
+          name: webview2-bootstrapper
+          path: ${{ runner.temp }}/wv2
+
+      - name: Компактная версия для Windows (exe) и установщик
+        if: steps.v.outputs.exists == 'false'
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q binutils-mingw-w64-x86-64
+          sudo apt-get update -q && sudo apt-get install -y -q binutils-mingw-w64-x86-64 nsis osslsigncode
+          v='${{ steps.v.outputs.short }}'
           bash windows/build.sh "$RUNNER_TEMP/exe"
-          mv "$RUNNER_TEMP/exe/halflife-calc.exe" "$RUNNER_TEMP/release/halflife-calc-${{ steps.v.outputs.short }}.exe"
+          # подпись Authenticode — только если сертификат задан в секретах репозитория
+          sign() {
+            [ -n "$WINDOWS_CERT_PFX" ] || return 0
+            echo "$WINDOWS_CERT_PFX" | base64 -d > "$RUNNER_TEMP/cert.pfx"
+            osslsigncode sign -pkcs12 "$RUNNER_TEMP/cert.pfx" -pass "$WINDOWS_CERT_PASSWORD" -h sha256 \
+              -n 'Калькулятор радиоактивного распада' -t http://timestamp.digicert.com -in "$1" -out "$1.signed"
+            mv "$1.signed" "$1"
+            rm -f "$RUNNER_TEMP/cert.pfx"
+            echo "Подписан: $1"
+          }
+          [ -n "$WINDOWS_CERT_PFX" ] || echo "::notice::Сертификата подписи нет — exe и установщик без подписи Authenticode"
+          sign "$RUNNER_TEMP/exe/halflife-calc.exe"
+          bash windows/installer/build.sh "$RUNNER_TEMP/exe" "$RUNNER_TEMP/exe" "$RUNNER_TEMP/wv2/MicrosoftEdgeWebview2Setup.exe"
+          sign "$RUNNER_TEMP/exe/halflife-calc-$v-setup.exe"
+          mv "$RUNNER_TEMP/exe/halflife-calc.exe" "$RUNNER_TEMP/release/halflife-calc-$v.exe"
+          mv "$RUNNER_TEMP/exe/halflife-calc-$v-setup.exe" "$RUNNER_TEMP/release/halflife-calc-$v-setup.exe"
 
       - name: APK из ветки android-builds
         if: steps.v.outputs.exists == 'false'
@@ -109,6 +166,20 @@ jobs:
             echo "::notice::В ветке android-builds пока нет $apk — его прикрепит workflow этой ветки, когда APK туда положат"
           fi
           ls -la "$RUNNER_TEMP/release"
+
+      - name: Контрольные суммы
+        if: steps.v.outputs.exists == 'false'
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS.txt"
+          mv "$RUNNER_TEMP/SHA256SUMS.txt" SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Подтверждение сборки (attestation)
+        if: steps.v.outputs.exists == 'false'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ runner.temp }}/release/*
 
       - name: Что нового (из CHANGELOG.md в main)
         if: steps.v.outputs.exists == 'false'
@@ -125,10 +196,15 @@ jobs:
             const m = text.match(new RegExp("^## " + esc + "\\b[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))", "m"));
             const body = (m ? m[1].trim() : "Версия " + v + ".") + "\n\n" +
               "**Файлы:**\n" +
-              "- `halflife-calc-" + v + ".exe` — Windows 10/11, один файл около 8 МБ: скачать и запустить, установка не нужна.\n" +
+              "- `halflife-calc-" + v + "-setup.exe` — установщик для Windows 10/11: программа в Program Files, ярлыки в «Пуске» и на рабочем столе, двойной щелчок по .hlc, удаление в «Параметры → Приложения».\n" +
+              "- `halflife-calc-" + v + ".exe` — Windows 10/11, один файл около 8 МБ без установки (переносная версия).\n" +
               "- `halflife-calc-" + v + ".apk` — Android 5 и новее: открыть на телефоне и установить (разрешить установку из этого источника).\n" +
               "- `halflife-calc-" + v + "-web.zip` — версия для браузера: распаковать и открыть index.html.\n" +
-              "- `halflife-calc-" + v + "-win-x64.zip` — прежняя большая сборка для Windows (145 МБ), если exe не запускается.\n";
+              "- `halflife-calc-" + v + "-win-x64.zip` — прежняя большая сборка для Windows (145 МБ), если exe не запускается.\n" +
+              "- `SHA256SUMS.txt` — контрольные суммы файлов.\n\n" +
+              "**Проверка подлинности.** Сумма файла должна совпасть со строкой в `SHA256SUMS.txt` " +
+              "(Windows: `Get-FileHash файл`; Linux: `sha256sum -c SHA256SUMS.txt`). " +
+              "Что файл собран на GitHub из исходного кода этого репозитория, подтверждает `gh attestation verify файл --repo " + process.env.GITHUB_REPOSITORY + "`.\n";
             fs.writeFileSync(out, body);
           ' "$RUNNER_TEMP/CHANGELOG.md" "$V" "$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/notes.md"

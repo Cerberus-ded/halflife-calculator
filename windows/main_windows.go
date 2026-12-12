@@ -3,6 +3,7 @@
 // Окно программы: WebView2 (движок Microsoft Edge, есть в Windows 10/11) показывает встроенную веб-версию.
 // Мост со страницей — bridge.js: системные диалоги «Открыть» и «Сохранить», заголовок окна, вопрос
 // о несохранённых изменениях при закрытии, ссылки в браузере, загрузка обновления данных IAEA.
+// Что разрешено в сети и на диске — policy.go; окно программы само в сеть не ходит (lockDown).
 package main
 
 import (
@@ -10,12 +11,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -25,6 +25,7 @@ import (
 	"unsafe"
 
 	webview2 "github.com/jchv/go-webview2"
+	"github.com/jchv/go-webview2/pkg/edge"
 	"golang.org/x/sys/windows"
 )
 
@@ -144,7 +145,13 @@ func main() {
 	}
 	log.Printf("%s %s, адрес %s", appID, version, ln.Addr())
 
-	h := &host{opt: opt, start: start}
+	h := &host{opt: opt, start: start, client: newFetchClient()}
+	if start != nil {
+		h.paths.add(start.Path)
+	}
+	if opt.selfTest != "" {
+		h.paths.addDir(filepath.Dir(opt.selfTest)) // самопроверка сохраняет файлы рядом с out.json
+	}
 	h.srv = startServer(ln, h.openFromOther)
 	defer h.srv.close()
 	ok := h.run()
@@ -171,6 +178,11 @@ type host struct {
 	closeAck   atomic.Bool
 	selfOK     atomic.Bool
 	lastDir    string
+
+	paths   pathSet      // файлы, выбранные пользователем: только в них можно писать без диалога
+	client  *http.Client // https-клиент для выгрузки IAEA
+	guarded bool         // окно ограничено своим сервером (lockDown удался)
+	blocked atomic.Int64 // сколько запросов окна наружу заблокировано
 }
 
 var theHost *host
@@ -191,10 +203,11 @@ func (h *host) run() bool {
 	h.w = w
 	h.hwnd = uintptr(w.Window())
 	w.SetSize(minW, minH, webview2.HintMin)
+	h.lockDown()
 	h.bind()
 	w.Init(bridgeJS)
 	if h.opt.selfTest != "" {
-		w.Init("window.__hlSelfDir = " + jsString(filepath.Dir(h.opt.selfTest)) + ";")
+		w.Init("window.__hlSelfDir = " + jsString(filepath.Dir(h.opt.selfTest)) + "; window.__hlGuarded = " + jsString(h.guarded) + ";")
 		time.AfterFunc(120*time.Second, func() {
 			h.writeSelfTest("", `{"ok":false,"error":"нет ответа страницы за 120 с"}`)
 			os.Exit(2)
@@ -230,6 +243,65 @@ func windowSize() (w, h, minW, minH int) {
 
 func jsString(v interface{}) string { b, _ := json.Marshal(v); return string(b) }
 
+// chromium достаёт движок WebView2 из библиотеки (она не отдаёт его наружу): нужен, чтобы ограничить окно.
+// Версия библиотеки закреплена в go.sum; если устройство библиотеки изменится, вернётся nil.
+func chromium(w webview2.WebView) (c *edge.Chromium) {
+	defer func() {
+		if recover() != nil {
+			c = nil
+		}
+	}()
+	v := reflect.ValueOf(w)
+	if v.Kind() != reflect.Ptr || v.IsNil() {
+		return nil
+	}
+	f := v.Elem().FieldByName("browser")
+	if !f.IsValid() {
+		return nil
+	}
+	f = reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem()
+	c, _ = f.Interface().(*edge.Chromium)
+	return c
+}
+
+// lockDown ограничивает окно: любые запросы страницы, кроме своего сервера на 127.0.0.1, получают отказ
+// (ни картинок, ни скриптов, ни переходов на другие сайты); запросы разрешений (камера, микрофон, место,
+// буфер обмена на чтение и т. п.) отклоняются; инструменты разработчика и меню браузера выключены.
+func (h *host) lockDown() {
+	c := chromium(h.w)
+	if c == nil {
+		log.Println("защита: движок WebView2 недоступен — остаются CSP и проверки моста")
+		return
+	}
+	c.SetGlobalPermission(edge.CoreWebView2PermissionStateDeny)
+	if st, err := c.GetSettings(); err == nil {
+		_ = st.PutAreDevToolsEnabled(false)
+		_ = st.PutAreDefaultContextMenusEnabled(false)
+		_ = st.PutAreHostObjectsAllowed(false)
+		_ = st.PutIsStatusBarEnabled(false)
+	}
+	origin := strings.TrimSuffix(h.srv.url, "/")
+	c.WebResourceRequestedCallback = func(req *edge.ICoreWebView2WebResourceRequest, args *edge.ICoreWebView2WebResourceRequestedEventArgs) {
+		u, err := req.GetUri()
+		if err == nil && pageRequestAllowed(u, origin) {
+			return
+		}
+		h.blocked.Add(1)
+		if len(u) > 200 {
+			u = u[:200] + "…"
+		}
+		log.Printf("защита: заблокирован запрос окна: %s", u)
+		if env := c.Environment(); env != nil {
+			if resp, err := env.CreateWebResourceResponse(nil, http.StatusForbidden, "Forbidden", "Content-Type: text/plain"); err == nil {
+				_ = args.PutResponse(resp)
+			}
+		}
+	}
+	c.AddWebResourceRequestedFilter("*", edge.COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+	h.guarded = true
+	log.Println("защита: окно ограничено адресом", origin)
+}
+
 func (h *host) bind() {
 	w := h.w
 	must := func(err error) {
@@ -248,7 +320,13 @@ func (h *host) bind() {
 	must(w.Bind("hlFetchText", func(id int, u string) { go h.fetchText(id, u) }))
 	must(w.Bind("hlCloseAck", func() { h.closeAck.Store(true) }))
 	must(w.Bind("hlCloseNow", func() { w.Dispatch(h.closeWindow) }))
-	must(w.Bind("hlOpenUrl", func(u string) { openURL(u) }))
+	must(w.Bind("hlOpenUrl", func(u string) {
+		if linkAllowed(u) {
+			shellOpen(u)
+		} else {
+			log.Printf("защита: ссылка не открыта (разрешён только сайт IAEA): %.200s", u)
+		}
+	}))
 	if h.opt.selfTest != "" {
 		must(w.Bind("hlSelfTest", h.selfTestResult))
 	}
@@ -287,6 +365,9 @@ func (h *host) pageReady() {
 
 // openFromOther — второй запуск программы передал файл (или просто просит показать окно). Поток сервера.
 func (h *host) openFromOther(f *hostFile) {
+	if f != nil {
+		h.paths.add(f.Path)
+	}
 	h.mu.Lock()
 	if !h.ready {
 		if f != nil {
@@ -508,12 +589,31 @@ func (h *host) openDialog(id int) {
 		return
 	}
 	h.lastDir = filepath.Dir(p)
+	h.paths.add(p)
 	h.done(id, true, f)
 }
 
 func (h *host) saveDialog(id int, o saveOpts) {
 	defer h.w.Dispatch(func() {})
 	target := o.Path
+	if target != "" && !h.paths.has(target) {
+		// путь не выбран пользователем в этом запуске (например, из черновика или «Недавних расчётов»):
+		// без диалога туда не пишем — пользователь видит, куда сохраняется файл
+		log.Printf("защита: запись без диалога только в выбранные файлы, показываю диалог для %s", target)
+		if h.opt.selfTest != "" {
+			h.done(id, false, "Нет разрешения записывать в этот файл без диалога")
+			return
+		}
+		if o.SuggestedName == "" {
+			o.SuggestedName = filepath.Base(target)
+		}
+		if d := filepath.Dir(target); d != "." && d != "" {
+			if st, err := os.Stat(d); err == nil && st.IsDir() {
+				h.lastDir = d
+			}
+		}
+		target = ""
+	}
 	if target == "" {
 		defExt := ""
 		if len(o.Filters) > 0 && len(o.Filters[0].Extensions) > 0 {
@@ -544,42 +644,31 @@ func (h *host) saveDialog(id int, o saveOpts) {
 		return
 	}
 	h.lastDir = filepath.Dir(target)
+	h.paths.add(target)
 	h.done(id, true, map[string]string{"path": target, "name": filepath.Base(target)})
 }
 
-// fetchText — выгрузка IAEA LiveChart для «Данные → Обновить данные IAEA»; другие адреса не разрешены.
+// fetchText — выгрузка IAEA LiveChart для «Данные → Обновить данные IAEA». Разрешён один адрес (policy.go),
+// только https с проверкой сертификата, без переадресации на другие сайты; проверку самих данных
+// перед применением делает страница (web/tools.js, checkIaea).
 func (h *host) fetchText(id int, u string) {
 	reply := func(ok bool, v interface{}) { h.w.Dispatch(func() { h.done(id, ok, v) }) }
-	if !strings.HasPrefix(u, "https://www-nds.iaea.org/") {
-		reply(false, "Адрес не разрешён")
-		return
-	}
-	c := http.Client{Timeout: 60 * time.Second}
-	r, err := c.Get(u)
+	text, err := download(h.client, u)
 	if err != nil {
-		reply(false, "Нет связи с IAEA: "+err.Error())
-		return
-	}
-	defer r.Body.Close()
-	if r.StatusCode != http.StatusOK {
-		reply(false, fmt.Sprintf("HTTP %d", r.StatusCode))
-		return
-	}
-	b, err := io.ReadAll(io.LimitReader(r.Body, maxFile))
-	if err != nil {
+		if err == errNotAllowed {
+			log.Printf("защита: загрузка не разрешена: %.200s", u)
+		}
 		reply(false, err.Error())
 		return
 	}
-	reply(true, string(b))
+	reply(true, text)
 }
 
-func openURL(u string) {
-	x, err := url.Parse(u)
-	if err != nil || (x.Scheme != "https" && x.Scheme != "http") {
-		return
-	}
+// shellOpen открывает адрес в браузере по умолчанию. Адреса проверяет вызывающий: ссылки страницы — linkAllowed,
+// остальное — свои адреса программы (страница загрузки WebView2, свой сервер для запуска в браузере).
+func shellOpen(u string) {
 	verb, _ := windows.UTF16PtrFromString("open")
-	target, err := windows.UTF16PtrFromString(x.String())
+	target, err := windows.UTF16PtrFromString(u)
 	if err != nil {
 		return
 	}
@@ -612,10 +701,10 @@ func (h *host) noWebView() {
 		"Отмена — выйти.", mbYesNoCancel|mbIconWarning)
 	switch r {
 	case idYes:
-		openURL(h.srv.url)
+		shellOpen(h.srv.url)
 		msgBox(0, "Калькулятор открыт в браузере.\n\nНе закрывайте это окно, пока работаете. Когда закончите, нажмите ОК.", mbOK|mbIconInfo)
 	case idNo:
-		openURL(webview2Download)
+		shellOpen(webview2Download)
 	}
 }
 
@@ -637,6 +726,12 @@ func (h *host) selfTestResult(kind, data string) {
 		}
 		_ = json.Unmarshal([]byte(data), &r)
 		h.selfOK.Store(r.OK)
-		time.AfterFunc(h.opt.hold, func() { h.w.Dispatch(h.closeWindow) })
+		time.AfterFunc(h.opt.hold, func() {
+			// напоследок — переход окна на чужой сайт: защита должна его заблокировать (blocked > 0)
+			h.w.Dispatch(func() { h.w.Navigate("https://example.com/halflife-selftest") })
+			time.Sleep(3 * time.Second)
+			h.writeSelfTest("guard", jsString(map[string]interface{}{"guarded": h.guarded, "blocked": h.blocked.Load()}))
+			h.w.Dispatch(h.closeWindow)
+		})
 	}
 }

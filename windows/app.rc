@@ -20,12 +20,12 @@ BEGIN
     BLOCK "041904B0"
     BEGIN
       VALUE "CompanyName", "Химическая программа"
-      VALUE "FileDescription", "Калькулятор полураспада"
+      VALUE "FileDescription", "Калькулятор радиоактивного распада"
       VALUE "FileVersion", VER_STR
       VALUE "InternalName", "halflife-calc"
       VALUE "LegalCopyright", "© 2026 Химическая программа"
       VALUE "OriginalFilename", "halflife-calc.exe"
-      VALUE "ProductName", "Калькулятор полураспада"
+      VALUE "ProductName", "Калькулятор радиоактивного распада"
       VALUE "ProductVersion", VER_STR
     END
   END

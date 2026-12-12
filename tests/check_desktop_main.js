@@ -29,7 +29,7 @@ function fakeElectron(log) {
     construct() { return make('new ' + name); },
   });
   return { app: make('app'), BrowserWindow: make('BrowserWindow'), Menu: make('Menu'), dialog: make('dialog'), ipcMain: make('ipcMain'),
-    shell: make('shell'), nativeTheme: make('nativeTheme'), net: make('net') };
+    shell: make('shell'), nativeTheme: make('nativeTheme'), net: make('net'), session: make('session') };
 }
 function load(argv) {
   const log = { ipc: {}, menu: null };
@@ -38,7 +38,7 @@ function load(argv) {
   Module._load = function (req, parent, isMain) { return req === 'electron' ? fakeElectron(log) : orig.apply(this, arguments); };
   process.argv = argv;
   delete require.cache[require.resolve(MAIN)];
-  try { require(MAIN); return { log }; } catch (e) { return { log, error: e }; } finally { Module._load = orig; process.argv = savedArgv; }
+  try { const mod = require(MAIN); return { log, mod }; } catch (e) { return { log, error: e }; } finally { Module._load = orig; process.argv = savedArgv; }
 }
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-desktop-'));
@@ -70,5 +70,24 @@ const webCmds = [...fileMenu.matchAll(/data-cmd="(\w+)"/g)].map((m) => m[1]);
 const deskCmds = [...text.slice(text.indexOf("label: '&Файл'"), text.indexOf("label: '&Правка'")).matchAll(/item\('[^']+', '(\w+)'/g)].map((m) => m[1]);
 ok(JSON.stringify(webCmds) === JSON.stringify(deskCmds), `меню «Файл»: веб ${webCmds.join(',')} / Windows ${deskCmds.join(',')}`);
 
-fs.rmSync(dir, { recursive: true, force: true });
-process.exitCode = done('Windows-версия: главный процесс') ? 1 : 0;
+// 4. Защита (1.6): скачивается только выгрузка IAEA, ссылки — только на сайт IAEA
+const M = plain.mod || {};
+ok(M.fetchAllowed && M.fetchAllowed('https://www-nds.iaea.org/relnsd/v1/data?fields=ground_states&nuclides=all'), 'выгрузка IAEA разрешена');
+const badFetch = ['http://www-nds.iaea.org/relnsd/v1/data?fields=ground_states&nuclides=all', 'https://www-nds.iaea.org/', 'https://example.com/',
+  'https://www-nds.iaea.org@evil.example/relnsd/v1/data?fields=ground_states&nuclides=all', 'file:///etc/passwd', ''];
+ok(M.fetchAllowed && badFetch.every((u) => !M.fetchAllowed(u)), 'другие адреса скачивать нельзя');
+ok(M.linkAllowed && M.linkAllowed('https://www-nds.iaea.org/relnsd/vcharthtml/VChartHTML.html') &&
+  ['https://example.org/', 'http://www-nds.iaea.org/', 'javascript:alert(1)', 'file:///C:/', 'https://a:b@www-nds.iaea.org/', 'https://www-nds.iaea.org.evil.example/'].every((u) => !M.linkAllowed(u)),
+  'в браузере открываются только ссылки на сайт IAEA');
+let refused = '';
+(async () => {
+  try { await plain.log.ipc['fetch-text']({ senderFrame: { url: 'file:///x/index.html' } }, 'https://example.com/'); } catch (e) { refused = e.message; }
+  ok(refused === 'Адрес не разрешён', 'загрузка чужого адреса через мост отклонена: ' + refused);
+  let foreign = '';
+  try { await plain.log.ipc['fetch-text']({ senderFrame: { url: 'https://evil.example/' } }, M.IAEA_URL); } catch (e) { foreign = e.message; }
+  ok(foreign === 'Адрес не разрешён', 'чужая страница не может просить загрузку');
+  ok(/webRequest\.onBeforeRequest/.test(text) && /setPermissionRequestHandler/.test(text) && /will-attach-webview/.test(text) && /navigateOnDragDrop: false/.test(text),
+    'окно отрезано от сети, разрешения и встроенные страницы запрещены');
+  fs.rmSync(dir, { recursive: true, force: true });
+  process.exitCode = done('Windows-версия: главный процесс') ? 1 : 0;
+})();

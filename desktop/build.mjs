@@ -11,6 +11,7 @@
  * Архивы собираются утилитой zip (Linux/macOS) или Compress-Archive (Windows).
  */
 import { packager } from '@electron/packager';
+import { flipFuses, FuseVersion, FuseV1Options } from '@electron/fuses';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -76,6 +77,19 @@ async function buildDesktop() {
     ...(args['zip-dir'] ? { electronZipDir: path.resolve(args['zip-dir']) } : {}),
     win32metadata: { CompanyName: pkg.author, FileDescription: PRODUCT, ProductName: PRODUCT, InternalName: 'halflife-calc', OriginalFilename: 'halflife-calc.exe' },
   });
+  // Защита (1.6): «предохранители» Electron. Программу нельзя запустить как Node.js (ELECTRON_RUN_AS_NODE),
+  // подсунуть ей код через NODE_OPTIONS или --inspect, а код страницы берётся только из app.asar.
+  // --no-fuses — только для автоматической проверки (Playwright подключается к Electron через --inspect)
+  const exe = path.join(appPath, platform === 'win32' ? 'halflife-calc.exe' : platform === 'darwin' ? 'halflife-calc.app' : 'halflife-calc');
+  if (!('no-fuses' in args)) await flipFuses(exe, {
+    version: FuseVersion.V1,
+    [FuseV1Options.RunAsNode]: false,
+    [FuseV1Options.EnableCookieEncryption]: true,
+    [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
+    [FuseV1Options.EnableNodeCliInspectArguments]: false,
+    [FuseV1Options.OnlyLoadAppFromAsar]: true,
+  });
+  console.log(('no-fuses' in args) ? '  предохранители Electron НЕ включены (--no-fuses, сборка для проверки)' : '  предохранители Electron включены');
   // ненужное в портативной версии: лицензии оставляем, лишние локали Chromium убираем (кроме ru и en-US)
   const loc = path.join(appPath, 'locales');
   if (fs.existsSync(loc)) for (const f of fs.readdirSync(loc)) if (!/^(ru|en-US)\.pak$/.test(f)) fs.rmSync(path.join(loc, f));

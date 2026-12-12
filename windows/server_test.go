@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -52,6 +53,40 @@ func TestServerAndSecondInstance(t *testing.T) {
 		t.Fatalf("ping: %q", body)
 	}
 
+	// заголовки защиты на каждом ответе
+	r, _ = get(t, srv.url)
+	for k, v := range securityHeaders {
+		if r.Header.Get(k) != v {
+			t.Fatalf("нет заголовка %s", k)
+		}
+	}
+	if !strings.Contains(r.Header.Get("Content-Security-Policy"), "connect-src 'self'") || !strings.Contains(r.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatal("CSP без ограничения сети и фреймов")
+	}
+	// чужое имя сервера (подмена DNS) — отказ
+	req, _ := http.NewRequest("GET", srv.url, nil)
+	req.Host = "evil.example:" + strings.Split(ln.Addr().String(), ":")[1]
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("чужое имя сервера: %v %v", err, resp)
+	} else {
+		resp.Body.Close()
+	}
+	req, _ = http.NewRequest("GET", strings.Replace(srv.url, "127.0.0.1", "localhost", 1), nil)
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("localhost: %d", resp.StatusCode)
+		}
+	}
+	// из браузера (есть Origin) ping не отвечает
+	req, _ = http.NewRequest("GET", srv.url+"__hl/ping", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("ping из браузера: %v", err)
+	} else {
+		resp.Body.Close()
+	}
+
 	// второй запуск той же версии находит первую копию и передаёт ей файл
 	ln2, addr, err := listen(false)
 	if err != nil || ln2 != nil || addr != ln.Addr().String() {
@@ -88,6 +123,24 @@ func TestServerAndSecondInstance(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("чужой ключ: %d", resp.StatusCode)
+	}
+
+	// даже с верным ключом браузер (страница с Origin) файл не передаст
+	raw, _ := os.ReadFile(instancePath(ln.Addr().String()))
+	var info instanceInfo
+	_ = json.Unmarshal(raw, &info)
+	req, _ = http.NewRequest("POST", srv.url+"__hl/open", strings.NewReader(`{"token":"`+info.Token+`","file":null}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://127.0.0.1:1")
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("передача из браузера: %v", err)
+	} else {
+		resp.Body.Close()
+	}
+	select {
+	case <-opened:
+		t.Fatal("файл из браузера дошёл до окна")
+	default:
 	}
 
 	// если передать не удалось — занимаем следующий порт

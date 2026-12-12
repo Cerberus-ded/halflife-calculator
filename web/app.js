@@ -20,7 +20,7 @@
   const android = window.AndroidHost || null; // Android WebView
 
   const APP_TITLE = 'Калькулятор радиоактивного распада';
-  const APP_VERSION = '1.5';
+  const APP_VERSION = '1.6';
   const UNTITLED = 'Без имени';
   const FILE_EXT = '.hlc';
   // Что ещё открывается через «Файл → Открыть…» и перетаскиванием: формулы и таблицы (HLImport)
@@ -2586,6 +2586,9 @@
   }
 
   // ---------- обновление данных IAEA ----------
+  // Единственный адрес, к которому обращается программа. Тот же адрес разрешён в оболочках
+  // (windows/policy.go, desktop/main.js, android/…/MainActivity.java) — совпадение сверяет tests/check_security.js.
+  // Загруженные данные проверяются перед применением (HLTools.checkIaea): формат, эталонные изотопы, пределы изменений.
   const IAEA_URL = 'https://www-nds.iaea.org/relnsd/v1/data?fields=ground_states&nuclides=all';
   const IAEA_KEY = 'halflife.iaeaUpdate';
   const DB_DATE = '27.11.2026';
@@ -2601,9 +2604,17 @@
       DB[n][0] = T; DB[n][1] = 'I';
     }
   }
+  /** Сохранённое обновление проверяется при каждом запуске теми же правилами, что и при загрузке:
+   * повреждённую или изменённую запись программа не применяет, удаляет и сообщает об этом. */
   function loadIaeaUpdate() {
     const raw = storeGet(IAEA_KEY); if (!raw) return;
-    try { const u = JSON.parse(raw); if (u && u.changes && typeof u.changes === 'object') { state.iaea = u; applyIaeaToDb(u); } } catch (e) { /* повреждённая запись — работаем на встроенной базе */ }
+    let u = null;
+    try { u = TL && TL.checkStoredIaea ? TL.checkStoredIaea(DB, JSON.parse(raw)) : null; } catch (e) { u = null; }
+    if (u) { state.iaea = u; applyIaeaToDb(u); return; }
+    storeSet(IAEA_KEY, null);
+    setTimeout(() => dialog({ title: 'Обновление данных IAEA не применено',
+      html: '<p>Сохранённое на этом устройстве обновление ядерных данных повреждено или изменено не программой. ' +
+        'Оно удалено, расчёты идут по встроенной базе. Обновить данные заново: Данные → Обновить данные IAEA.</p>' }), 0);
   }
   function dataSourceText() {
     let s = 'IAEA LiveChart of Nuclides (ENSDF), для отсутствующих — ICRP-107; 1 год = 365,2422 сут';
@@ -2653,7 +2664,9 @@
       ? `<p>Сейчас действует обновление от ${esc(new Date(state.iaea.date).toLocaleDateString('ru-RU'))}: изменены T½ у ${Object.keys(state.iaea.changes).length} изотопов.</p>`
       : `<p>Сейчас используется встроенная база (выгрузка IAEA от ${DB_DATE}).</p>`;
     const html = cur + '<p>Обновление берёт периоды полураспада основных состояний из IAEA LiveChart of Nuclides и заменяет ими значения базы. ' +
-      'Схемы распада и ветвления не меняются, ваши правки T½ сохраняются. Обновление хранится на этом устройстве.</p>';
+      'Схемы распада и ветвления не меняются, ваши правки T½ сохраняются. Обновление хранится на этом устройстве.</p>' +
+      '<p class="hint">Программа обращается только к сайту IAEA (www-nds.iaea.org) по защищённому соединению. Перед применением данные проверяются: ' +
+      'формат, эталонные изотопы (Cs-137, Co-60, U-238 и др.), пределы изменений.</p>';
     const buttons = [{ label: 'Скачать из IAEA', value: 'fetch', primary: true }, { label: 'Выбрать файл…', value: 'file' }];
     if (state.iaea) buttons.push({ label: 'Вернуть встроенную базу', value: 'reset' });
     buttons.push({ label: 'Отмена', value: 'cancel' });
@@ -2681,21 +2694,35 @@
     if (text == null) return;
     let parsed, cmp;
     applyIaeaToDb(null); // сравниваем со встроенной базой
-    try { parsed = TL.parseIaeaCsv(text); cmp = TL.applyIaea(DB, parsed); } catch (e) { applyIaeaToDb(state.iaea); errorDlg(T, e); return; }
+    try { parsed = TL.parseIaeaCsv(text); cmp = TL.checkIaea(DB, parsed); } catch (e) { applyIaeaToDb(state.iaea); errorDlg(T, e); return; }
     applyIaeaToDb(state.iaea);
+    if (!cmp.ok) { errorDlg(T, cmp.error); return; }
     const nUnc = Object.keys(cmp.unc).length;
     const rows = cmp.changes.slice(0, 300).map((c) => `<tr><td class="iso">${esc(c.name)}</td><td>${esc(C.fmtHalfLife(c.old))}</td><td>${esc(C.fmtHalfLife(c.T))}</td></tr>`).join('');
-    const html2 = `<p>В выгрузке ${parsed.items.length} ${plural(parsed.items.length, ['радиоактивный изотоп', 'радиоактивных изотопа', 'радиоактивных изотопов'])}. Совпадают со встроенной базой: ${cmp.same}. Отличаются: <b>${cmp.changes.length}</b>` +
+    const rej = cmp.rejected.slice(0, 50).map((c) => `<tr><td class="iso">${esc(c.name)}</td><td>${esc(C.fmtHalfLife(c.old))}</td><td>${esc(C.fmtHalfLife(c.T))}</td></tr>`).join('');
+    const html2 = `<p>В выгрузке ${parsed.items.length} ${plural(parsed.items.length, ['радиоактивный изотоп', 'радиоактивных изотопа', 'радиоактивных изотопов'])}. Проверка пройдена: эталонные изотопы совпадают со встроенной базой. ` +
+      `Совпадают: ${cmp.same}. Отличаются: <b>${cmp.changes.length}</b>` +
       (nUnc ? `; погрешность T½ указана у ${nUnc} ${plural(nUnc, ['изотопа', 'изотопов', 'изотопов'])} из базы` : '') + '.</p>' +
-      (cmp.changes.length ? `<div class="change-list table-wrap"><table class="grid"><thead><tr><th>Изотоп</th><th>Было</th><th>Стало</th></tr></thead><tbody>${rows}</tbody></table></div>` : '');
+      (cmp.changes.length ? `<div class="change-list table-wrap"><table class="grid"><thead><tr><th>Изотоп</th><th>Было</th><th>Стало</th></tr></thead><tbody>${rows}</tbody></table></div>` : '') +
+      (cmp.rejected.length ? `<p><b>Не будут применены</b> (T½ отличается больше чем в 2 раза — возможна ошибка в данных; при необходимости задайте T½ вручную): ${cmp.rejected.length}.</p>` +
+        `<div class="change-list table-wrap"><table class="grid"><thead><tr><th>Изотоп</th><th>В базе</th><th>В выгрузке</th></tr></thead><tbody>${rej}</tbody></table></div>` : '');
     const r3 = await dialog({ title: T, html: html2, buttons: [{ label: 'Применить', value: 'ok', primary: true }, { label: 'Отмена', value: 'cancel' }] });
     if (r3 !== 'ok') return;
     const upd = { date: new Date().toISOString(), changes: {}, unc: cmp.unc };
     for (const c of cmp.changes) upd.changes[c.name] = c.T;
-    state.iaea = upd;
-    applyIaeaToDb(upd);
+    // применяем целиком или никак: при сбое возвращаются прежние данные
+    const prev = state.iaea;
+    try {
+      state.iaea = upd;
+      applyIaeaToDb(upd);
+      afterDbChange();
+    } catch (e) {
+      state.iaea = prev; applyIaeaToDb(prev);
+      try { afterDbChange(); } catch (e2) { /* прежнее состояние уже восстановлено в базе */ }
+      errorDlg(T, 'Не удалось применить обновление, возвращены прежние данные: ' + ((e && e.message) || e));
+      return;
+    }
     const saved = storeSet(IAEA_KEY, JSON.stringify(upd));
-    afterDbChange();
     dialog({ title: T, html: `<p>Данные обновлены: изменены T½ у ${cmp.changes.length} изотопов.` +
       (saved ? '' : ' Сохранить обновление на устройстве не удалось — после перезапуска будет встроенная база.') + ' Нажмите «Рассчитать», чтобы пересчитать.</p>' });
   }
@@ -3076,6 +3103,7 @@
 
   window.App = {
     version: APP_VERSION,
+    iaeaUrl: IAEA_URL,
     run, isDirty: () => state.dirty, loadText, saveBlob, parseNum,
     /** Для тестов и отладки: снимок состояния. */
     snapshot: () => ({ roots: state.roots.slice(), name: state.name, dirty: state.dirty, locked: state.locked,
